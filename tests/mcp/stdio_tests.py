@@ -47,15 +47,18 @@ def check_requests(program, secret):
         call(2, "naim_read", operation="planes.list", arguments={}),
         call(3, "naim_read", operation="knowledge.graph.overview", arguments={}),
         request(4, "server/discover", _meta=META),
+        call(6, "naim_read", operation="planes.list", arguments={"query": {"nod": "a"}}),
         request(5, "ping", text="\u0436" * 1000),
     ]
     answers = program.answers(messages, NAIM_CONTROLLER_BEARER_TOKEN=secret)
-    assert set(answers) == {1, "list", 2, 3, 4, 5}, answers
+    assert set(answers) == {1, "list", 2, 3, 4, 5, 6}, answers
     assert answers[1]["result"]["protocolVersion"] == "2025-06-18"
     assert len(answers["list"]["result"]["tools"]) == 4
     assert answers[2]["result"]["isError"] is False, answers[2]
     assert answers[2]["result"]["structuredContent"]["operation"] == "planes.list"
     assert answers[3]["result"]["isError"] is True, "a key used a module without a permission"
+    wrong = answers[6]["result"]
+    assert wrong["isError"] is True and "'nod'" in wrong["content"][0]["text"], wrong
     assert "2026-07-28" in answers[4]["result"]["supportedVersions"]
 
 
