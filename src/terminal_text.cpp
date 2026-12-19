@@ -5,8 +5,15 @@
 namespace naim::cli {
 
 std::string TerminalText::Line(std::string text) {
-  std::ranges::replace_if(
-      text, [](const unsigned char letter) { return letter < 0x20 || letter == 0x7f; }, ' ');
+  for (std::size_t at = 0; at < text.size(); ++at) {
+    const auto letter = static_cast<unsigned char>(text[at]);
+    // In UTF-8, the control characters U+0080 to U+009F start with 0xC2.
+    const bool second_set = letter == 0xc2 && at + 1 < text.size() &&
+                            static_cast<unsigned char>(text[at + 1]) < 0xa0;
+    if (letter < 0x20 || letter == 0x7f || second_set) {
+      text.replace(at, second_set ? 2 : 1, " ");
+    }
+  }
   return text;
 }
 

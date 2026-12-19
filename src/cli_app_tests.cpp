@@ -257,6 +257,38 @@ void TestArguments() {
          "wrong forwarded request: " + forward.error);
 }
 
+// The options of the program after a command, and commands below a command.
+void TestCommands() {
+  Server server;
+  const std::vector<std::string> program{"--controller", server.Address(), "--output", "json"};
+  const auto run = [&](std::vector<std::string> command) {
+    command.insert(command.end(), program.begin(), program.end());
+    return Run(command);
+  };
+  Expect(run({"planes", "start", "a"}).code == 0 && server.Last().method == "POST" &&
+             server.Last().path == "/api/v1/planes/a/start",
+         "wrong request of planes start");
+  Expect(run({"models", "jobs"}).code == 0 && server.Last().method == "GET",
+         "wrong parent command");
+  Expect(run({"nodes", "assignments", "retry", "a"}).code == 0 && server.Last().method == "POST",
+         "wrong command below a command");
+  const auto before = server.Last().path;
+  for (const auto& wrong : std::vector<std::vector<std::string>>{
+           {"planes", "start"},
+           {"nodes", "assignments", "retry", "a", "secret"},
+           {"nodes", "assignments", "retry", "a", "--node", "secret"},
+           {"models", "jobs", "delete", "a", "secret"},
+           {"planes", "start", "a", "--other", "secret"},
+           {"op", "list", "--output", "secret"},
+           {"op", "list", "--timeout", "secret"},
+           {"knowledge", "block", "delete", "a", "--reason=", "--service-id=secret"}}) {
+    const auto result = run(wrong);
+    Expect(result.code == 2 && result.out.empty() && !result.error.contains("secret"),
+           "a wrong command is accepted: " + wrong.at(1) + " " + result.error);
+  }
+  Expect(server.Last().path == before, "a wrong command sent a request");
+}
+
 void TestConnection() {
   Server server;
   const auto none = Run({"op", "run", "planes.list"});
@@ -308,6 +340,7 @@ int cli_app_tests() {
   TestRefusals();
   TestStream();
   TestArguments();
+  TestCommands();
   TestConnection();
   return 0;
 }

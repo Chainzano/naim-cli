@@ -7,9 +7,11 @@
 #include <vector>
 
 #include "naim/cli/api_command.h"
-#include "naim/cli/op_command.h"
+#include "naim/cli/command_line.h"
+#include "naim/cli/global_options.h"
 #include "naim/cli/operation_arguments.h"
 #include "naim/client/client_request_error.h"
+#include "naim/client/request_builder.h"
 #include "naim/operations/operation_input_schema.h"
 #include "naim/operations/operation_registry.h"
 
@@ -29,12 +31,14 @@ template <typename Command>
 std::optional<naim::cli::OperationCall> Call(const std::vector<std::string>& line,
                                              const std::string& input = {}) {
   CLI::App app;
+  naim::cli::GlobalOptions options;
+  options.AddTo(app);
   const Command command(app);
   std::vector<const char*> argv{"naim-cli"};
   for (const auto& word : line) {
     argv.push_back(word.c_str());
   }
-  app.parse(static_cast<int>(argv.size()), argv.data());
+  app.parse(naim::cli::CommandLine::Arguments(static_cast<int>(argv.size()), argv.data()));
   std::istringstream in(input);
   return command.Call(in);
 }
@@ -59,7 +63,7 @@ void ExpectRefused(const std::vector<std::string>& line, const std::string& text
 
 json Example(const OperationField& field) {
   if (field.items == "string") {
-    const std::string value = field.values.empty() ? "-a" : field.values.front();
+    const std::string value = field.values.empty() ? "[a,b]" : field.values.front();
     return json::array({value, value});
   }
   if (field.type == "array") {
@@ -130,7 +134,8 @@ void TestAllOperations() {
     Expect(call && &call->operation == &operation, operation.name + " has no command");
     Expect(call->arguments == expected,
            operation.name + " has other arguments: " + call->arguments.dump());
-    naim::cli::OperationArguments::Request(operation, call->arguments);
+    naim::client::RequestBuilder::Build(
+        naim::cli::OperationArguments::Request(operation, call->arguments));
   }
 }
 
@@ -155,6 +160,12 @@ void TestBody() {
   ExpectRefused<Commands>({"planes", "start", "a", "b"}, "");
   ExpectRefused<Commands>({"planes", "start", "a", "--unknown", "b"}, "");
   ExpectRefused<Commands>({"planes"}, "");
+  // An empty variable in a script must not change the command.
+  ExpectRefused<Commands>({"nodes", "revoke", "a", "--json", ""}, "--json is not JSON");
+  ExpectRefused<Commands>({"planes", "start", "a", "--subject="}, "no value after '='");
+  Expect(Arguments({"models", "quantize", "--json", "[[]]"})["body"] ==
+             json::array({json::array()}),
+         "a list in a list is another value");
 }
 
 void TestApi() {
@@ -171,10 +182,12 @@ void TestApi() {
              forward->arguments ==
                  json{{"id", "a"}, {"path", "goals/1"}, {"method", "PUT"}, {"body", {1}}},
          "wrong forwarded request: " + forward->arguments.dump());
-  ExpectRefused<ApiCommand>({"api", "GET", "/api/v1/other"}, "No operation has the route");
-  ExpectRefused<ApiCommand>({"api", "PUT", "/api/v1/planes/a/start"}, "No operation has the route");
+  ExpectRefused<ApiCommand>({"api", "GET", "/api/v1/other"}, "No operation has this");
+  ExpectRefused<ApiCommand>({"api", "PUT", "/api/v1/planes/a/start"}, "No operation has this");
   ExpectRefused<ApiCommand>({"api", "GET", "/api/v1/events?limit=5"}, "--query");
   ExpectRefused<ApiCommand>({"api", "GET", "/api/v1/events", "--query", "limit"}, "name=value");
+  ExpectRefused<ApiCommand>({"api", "GET", "/api/v1/events", "--query", "a=1", "--query", "a=2"},
+                            "two times");
 }
 
 }  // namespace

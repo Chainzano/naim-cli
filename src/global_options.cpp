@@ -2,12 +2,14 @@
 
 #include <CLI/CLI.hpp>
 
+#include "naim/cli/permitted_values.h"
+
 namespace naim::cli {
 
 void GlobalOptions::AddTo(CLI::App& app) {
   auto* group = app.add_option_group("Options of all commands");
   group->add_option("--output", output, "table or json. A stream always gives JSON")
-      ->check(CLI::IsMember({"table", "json"}))
+      ->check(PermittedValues({"table", "json"}))
       ->capture_default_str();
   group->add_option("--controller", controller,
                     "The address. Default: NAIM_CONTROLLER or ~/.config/naim/controller");

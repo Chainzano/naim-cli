@@ -3,6 +3,7 @@
 #include <iosfwd>
 #include <map>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -47,7 +48,7 @@ class OperationCommand final {
   std::map<std::string, std::vector<std::string>> body_;
   std::vector<operations::OperationField> fields_;
   std::string method_;
-  std::string json_;
+  std::optional<std::string> json_;
 };
 
 }  // namespace naim::cli

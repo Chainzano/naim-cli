@@ -33,7 +33,7 @@ std::optional<OperationCall> ApiCommand::Call(std::istream& input) const {
   }
   auto match = operations::RouteTable::Instance().Match(method_, path_);
   if (!match || match->route->operations.empty()) {
-    throw ClientRequestError("No operation has the route " + method_ + " " + path_ + ".");
+    throw ClientRequestError("No operation has this method and path.");
   }
   const auto& operation = *match->route->operations.front();
   OperationCall call{operation, nlohmann::json::object()};
@@ -50,10 +50,14 @@ std::optional<OperationCall> ApiCommand::Call(std::istream& input) const {
     if (equal == std::string::npos) {
       throw ClientRequestError("The value of --query is not name=value.");
     }
-    call.arguments["query"][field.substr(0, equal)] = field.substr(equal + 1);
+    const auto name = field.substr(0, equal);
+    if (call.arguments["query"].contains(name)) {
+      throw ClientRequestError("--query has a name two times.");
+    }
+    call.arguments["query"][name] = field.substr(equal + 1);
   }
-  if (!json_.empty()) {
-    call.arguments["body"] = OperationArguments::ParseValue("--json", json_, input);
+  if (json_) {
+    call.arguments["body"] = OperationArguments::ParseValue("--json", *json_, input);
   }
   return call;
 }

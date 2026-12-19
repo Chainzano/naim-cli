@@ -29,7 +29,7 @@ class ApiCommand final {
   std::string method_;
   std::string path_;
   std::vector<std::string> query_;
-  std::string json_;
+  std::optional<std::string> json_;
 };
 
 }  // namespace naim::cli

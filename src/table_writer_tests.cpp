@@ -33,12 +33,14 @@ int table_writer_tests() {
              "id\n"
              "a\n");
   // A control character can change the terminal.
-  ExpectText(json{{"text", "a\n\u001b[2J"}}, "text: a  [2J\n");
+  ExpectText(json{{"text", "a\n\u001b[2J\u009b2J\u00a0"}}, "text: a  [2J 2J\u00a0\n");
   ExpectText(json::array({json{{"text", std::string(61, 'a')}}}),
              "text\n" + std::string(57, 'a') + "...\n");
   ExpectText(json::array({1, "a"}), "1\na\n");
   ExpectText("a", "a\n");
+  ExpectText(json::array({json{{"id", std::string(61, 'a')}}}),
+             "id\n" + std::string(61, 'a') + "\n");
   // Rows without a simple value.
-  ExpectText(json::array({json{{"a", json::object()}}}), "\n\n");
+  ExpectText(json::array({json{{"a", json::object()}}}), "{\"a\":{}}\n");
   return 0;
 }

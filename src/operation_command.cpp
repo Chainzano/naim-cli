@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "naim/cli/operation_arguments.h"
+#include "naim/cli/permitted_values.h"
 #include "naim/client/client_request_error.h"
 #include "naim/operations/operation_input_schema.h"
 
@@ -58,7 +59,7 @@ bool OperationCommand::Selected() const {
 
 bool OperationCommand::HasValue() const {
   const auto has_value = [](const auto& field) { return !field.second.empty(); };
-  return !method_.empty() || !json_.empty() || std::ranges::any_of(path_, has_value) ||
+  return !method_.empty() || json_ || std::ranges::any_of(path_, has_value) ||
          std::ranges::any_of(query_, has_value) || std::ranges::any_of(body_, has_value);
 }
 
@@ -77,8 +78,8 @@ json OperationCommand::Arguments(std::istream& input) const {
       arguments["query"][name] = values.back();
     }
   }
-  if (!json_.empty()) {
-    arguments["body"] = OperationArguments::ParseValue("--json", json_, input);
+  if (json_) {
+    arguments["body"] = OperationArguments::ParseValue("--json", *json_, input);
   }
   const auto set = [&](const std::string& name, json value) {
     auto& body = arguments["body"];
@@ -110,6 +111,13 @@ std::string OperationCommand::OptionName(const std::string& field) {
 
 void OperationCommand::AddField(const OperationField& field, std::vector<std::string>& value) {
   std::string help = field.help;
+  if (!field.values.empty()) {
+    help += help.empty() ? "One of:" : " One of:";
+    for (const auto& permitted : field.values) {
+      help += " " + permitted;
+    }
+    help += ".";
+  }
   if (field.type == "object" || field.items == "object") {
     help += (help.empty() ? "" : " ") + std::string("JSON, or @file.");
   }
@@ -125,7 +133,7 @@ void OperationCommand::AddField(const OperationField& field, std::vector<std::st
     option->expected(1, CLI::detail::expected_max_vector_size);
   }
   if (!field.values.empty()) {
-    option->check(CLI::IsMember(field.values));
+    option->check(PermittedValues(field.values));
   }
 }
 

@@ -6,6 +6,7 @@
 
 #include "naim/cli/answer_writer.h"
 #include "naim/cli/api_command.h"
+#include "naim/cli/command_line.h"
 #include "naim/cli/controller_connection.h"
 #include "naim/cli/event_writer.h"
 #include "naim/cli/op_command.h"
@@ -52,7 +53,7 @@ ExitCode CliApp::Execute(const int argc, const char* const* argv) {
   const OperationCommands commands(app);
   AllowProgramOptions(app);
   try {
-    app.parse(argc, argv);
+    app.parse(CommandLine::Arguments(argc, argv));
   } catch (const CLI::ParseError& error) {
     return Stop(app, error);
   }
@@ -97,9 +98,13 @@ ExitCode CliApp::Call(const OperationCall& call, const GlobalOptions& options) c
 
 ExitCode CliApp::Stop(const CLI::App& app, const CLI::ParseError& error) const {
   if (dynamic_cast<const CLI::ExtrasError*>(&error) != nullptr) {
-    // The text of this error has the arguments, and one can be a secret.
+    // The text of these errors has the arguments, and one can be a secret.
     error_ << "error: The command line has an unknown command, argument or option.\n"
               "Run with --help for more information.\n";
+    return ExitCode::kWrongCommand;
+  }
+  if (dynamic_cast<const CLI::ConversionError*>(&error) != nullptr) {
+    error_ << "error: The value of an option is not a number.\n";
     return ExitCode::kWrongCommand;
   }
   return app.exit(error, out_, error_) == 0 ? ExitCode::kDone : ExitCode::kWrongCommand;

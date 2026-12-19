@@ -48,17 +48,22 @@ void TableWriter::WriteTable(const json& rows, std::ostream& out) {
       }
     }
   }
-  // The columns that identify a row come first.
-  std::ranges::stable_partition(
-      columns, [](const std::string& name) { return name == "id" || name == "name"; });
+  if (columns.empty()) {
+    for (const auto& row : rows) {
+      out << Cell(row) << "\n";
+    }
+    return;
+  }
+  // The columns that identify a row come first and stay complete.
+  const auto identifies = [](const std::string& name) { return name == "id" || name == "name"; };
+  std::ranges::stable_partition(columns, identifies);
   std::vector<std::vector<std::string>> lines{columns};
   for (const auto& row : rows) {
     auto& line = lines.emplace_back();
     for (const auto& name : columns) {
       const auto value = row.find(name);
-      line.push_back(value == row.end() || value->is_null()
-                         ? ""
-                         : TerminalText::Short(Cell(*value), kLongest));
+      const auto text = value == row.end() || value->is_null() ? "" : Cell(*value);
+      line.push_back(identifies(name) ? text : TerminalText::Short(text, kLongest));
     }
   }
   std::vector<std::size_t> widths(columns.size());

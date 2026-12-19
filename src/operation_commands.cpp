@@ -32,7 +32,8 @@ std::optional<OperationCall> OperationCommands::Call(std::istream& input) const 
     } else if (command.HasValue()) {
       // The parser gives the second value of "models jobs delete" to "models
       // jobs".
-      throw client::ClientRequestError("The command line has too many arguments.");
+      throw client::ClientRequestError(
+          "The command line has too many arguments, or an option of another command.");
     }
   }
   return selected != nullptr
