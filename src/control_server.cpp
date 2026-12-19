@@ -29,6 +29,13 @@ void ControlServer::Run(controller::ControlNodeOptions options, const std::strin
          "http://" + *options.internal_listen_host + ":" + port);
   }
   give("NAIM_HOSTD_NODE_NAME", node_name);
+  // The dashboard reads this address. It must not name a Skills Factory that
+  // this server does not use.
+  if (options.skills_factory_upstream) {
+    setenv("NAIM_SKILLS_FACTORY_UPSTREAM", options.skills_factory_upstream->c_str(), 1);
+  } else {
+    unsetenv("NAIM_SKILLS_FACTORY_UPSTREAM");
+  }
   if (controller::ControlNode(std::move(options)).Serve() != 0) {
     throw std::runtime_error("The server stopped with an error.");
   }
