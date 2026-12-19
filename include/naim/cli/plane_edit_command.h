@@ -5,6 +5,7 @@
 #include <string>
 
 #include "naim/cli/custom_command.h"
+#include "naim/client/plane_editor.h"
 
 namespace CLI {
 class App;
@@ -27,14 +28,11 @@ class PlaneEditCommand final : public CustomCommand {
   static void OpenEditor(const std::string& file);
   // Throws ClientRequestError for a file without a JSON object.
   static nlohmann::json Read(const std::string& file);
-  // Throws ClientRequestError if a merge patch cannot make this change.
-  static nlohmann::json Patch(const nlohmann::json& state, const nlohmann::json& changed);
-  // Shows the errors and warnings of planes.validate. False if the change must
-  // not be saved.
-  bool Accepted(const CommandContext& context, const nlohmann::json& check) const;
-  // `generation` and `state` are the plane before the change.
-  ExitCode Save(const CommandContext& context, int generation,
-                const nlohmann::json& state, const nlohmann::json& patch) const;
+  // Writes the errors and the warnings.
+  static void Show(const CommandContext& context, const client::PlaneCheck& check);
+  // `state` is the plane before the change.
+  ExitCode Save(const CommandContext& context, const client::PlaneEditor& editor,
+                const client::PlaneState& state, const nlohmann::json& patch) const;
 
   CLI::App* command_;
   std::string plane_;

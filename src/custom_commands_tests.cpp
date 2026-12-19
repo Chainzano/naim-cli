@@ -18,7 +18,6 @@
 #include <vector>
 
 #include "naim/cli/cli_app.h"
-#include "naim/cli/merge_patch.h"
 #include "naim/cli/upload_progress.h"
 
 namespace {
@@ -131,18 +130,6 @@ class Controller final {
   int port_ = 0;
   std::thread thread_;
 };
-
-void TestMergePatch() {
-  const json before{{"a", 1}, {"b", {{"c", 1}, {"d", {1, 2}}}}, {"e", nullptr}, {"f", {{"g", 1}}}};
-  const json after{{"a", 1}, {"b", {{"c", 2}, {"d", {1}}}}, {"e", nullptr}, {"h", {{"i", true}}}};
-  const auto patch = naim::cli::MergePatch::Build(before, after);
-  Expect(patch == json{{"b", {{"c", 2}, {"d", {1}}}}, {"f", nullptr}, {"h", {{"i", true}}}},
-         "wrong patch: " + patch.dump());
-  auto result = before;
-  result.merge_patch(patch);
-  Expect(result == after, "the patch makes another state");
-  Expect(naim::cli::MergePatch::Build(after, after) == json::object(), "equal states have a patch");
-}
 
 void TestPlaneEdit() {
   Controller controller;
@@ -436,7 +423,6 @@ void TestUpload() {
 }  // namespace
 
 int custom_commands_tests() {
-  TestMergePatch();
   TestPlaneEdit();
   TestModelAdd();
   TestModelRemove();

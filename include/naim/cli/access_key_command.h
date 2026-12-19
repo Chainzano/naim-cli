@@ -3,6 +3,7 @@
 #include <string>
 
 #include "naim/cli/local_command.h"
+#include "naim/control/auth/access_keys.h"
 
 namespace CLI {
 class App;
@@ -19,12 +20,14 @@ class AccessKeyCommand final : public LocalCommand {
   AccessKeyCommand& operator=(const AccessKeyCommand&) = delete;
 
   bool Selected() const override;
-  void Run(const GlobalOptions& options) const override;
+  LocalResult Run(const GlobalOptions& options) const override;
 
  private:
   CLI::App* Add(CLI::App& module, const std::string& name, const std::string& text);
-  void Issue() const;
-  void Revoke() const;
+  nlohmann::json Issue() const;
+  // Throws ClientRequestError if an option is wrong.
+  controller::AccessKeys::NewKey Make() const;
+  nlohmann::json Revoke() const;
 
   CLI::App* issue_;
   CLI::App* revoke_;

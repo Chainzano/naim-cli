@@ -2,11 +2,17 @@
 
 #include <CLI/CLI.hpp>
 #include <iostream>
-#include <nlohmann/json.hpp>
+#include <utility>
 
+#include "naim/client/client_request_error.h"
 #include "naim/control/host/managed_release_rollout.h"
 
 namespace naim::cli {
+namespace {
+
+constexpr const char* kStandardInput = "-";
+
+}  // namespace
 
 NodeReleaseQueueCommand::NodeReleaseQueueCommand(CLI::App& module)
     : command_(module.add_subcommand(
@@ -20,21 +26,28 @@ NodeReleaseQueueCommand::NodeReleaseQueueCommand(CLI::App& module)
   command_
       ->add_option("--manifest", manifest_path_,
                    "The file of the release manifest, or - for the standard input")
-      ->required();
+      ->required()
+      ->check(CLI::ExistingFile | CLI::IsMember({kStandardInput}));
   command_->add_option("--message", message_, "The text for the event log");
 }
 
 bool NodeReleaseQueueCommand::Selected() const { return command_->parsed(); }
 
-void NodeReleaseQueueCommand::Run(const GlobalOptions&) const {
-  const bool from_input = manifest_path_ == "-";
-  const auto manifest =
-      from_input ? nlohmann::json::parse(std::cin)
-                 : controller::ManagedReleaseRollout::LoadManifest(manifest_path_);
-  std::cout << controller::ManagedReleaseRollout(db_path_)
-                   .Start(manifest, from_input ? "standard input" : manifest_path_, message_)
-                   .dump(2)
-            << "\n";
+LocalResult NodeReleaseQueueCommand::Run(const GlobalOptions&) const {
+  auto answer = controller::ManagedReleaseRollout(db_path_).Start(
+      Manifest(), manifest_path_ == kStandardInput ? "standard input" : manifest_path_, message_);
+  auto text = answer.dump(2) + "\n";
+  return {.answer = std::move(answer), .text = std::move(text)};
+}
+
+nlohmann::json NodeReleaseQueueCommand::Manifest() const {
+  try {
+    return manifest_path_ == kStandardInput
+               ? nlohmann::json::parse(std::cin)
+               : controller::ManagedReleaseRollout::LoadManifest(manifest_path_);
+  } catch (const nlohmann::json::exception&) {
+    throw client::ClientRequestError("The manifest is not JSON.");
+  }
 }
 
 }  // namespace naim::cli

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <iosfwd>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -20,9 +21,13 @@ class LocalCommands final {
   explicit LocalCommands(CLI::App& app);
 
   // nullopt: the command line has another command.
-  std::optional<ExitCode> Run(const GlobalOptions& options, std::ostream& error) const;
+  std::optional<ExitCode> Run(const GlobalOptions& options,
+                              std::ostream& out,
+                              std::ostream& error) const;
 
  private:
+  static LocalResult Work(const LocalCommand& command, const GlobalOptions& options);
+
   std::vector<std::unique_ptr<LocalCommand>> commands_;
 };
 

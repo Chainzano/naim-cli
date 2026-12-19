@@ -1,7 +1,6 @@
 #include "naim/cli/db_init_command.h"
 
 #include <CLI/CLI.hpp>
-#include <iostream>
 
 #include "naim/state/sqlite_store.h"
 
@@ -17,9 +16,9 @@ DbInitCommand::DbInitCommand(CLI::App& app) {
 
 bool DbInitCommand::Selected() const { return command_->parsed(); }
 
-void DbInitCommand::Run(const GlobalOptions&) const {
+LocalResult DbInitCommand::Run(const GlobalOptions&) const {
   ControllerStore(db_path_).Initialize();
-  std::cout << "initialized db: " << db_path_ << "\n";
+  return {.answer = {{"db", db_path_}}, .text = "initialized db: " + db_path_ + "\n"};
 }
 
 }  // namespace naim::cli

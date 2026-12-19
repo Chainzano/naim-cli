@@ -1,15 +1,17 @@
 #include "naim/cli/node_run_command.h"
 
 #include <CLI/CLI.hpp>
+#include <chrono>
 #include <cstdio>
 #include <stdexcept>
 #include <utility>
 
 #include "naim/cli/control_server.h"
 #include "naim/cli/permitted_values.h"
-#include "naim/cli/stop_signal.h"
+#include "naim/client/client_request_error.h"
 #include "naim/connector/connector_runtime_config_loader.h"
 #include "naim/connector/connector_server.h"
+#include "naim/core/stop_signal.h"
 #include "naim/host/agent/node_agent.h"
 #include "naim/install/config/generated_config_loader.h"
 
@@ -35,7 +37,7 @@ NodeRunCommand::NodeRunCommand(CLI::App& module)
 
 bool NodeRunCommand::Selected() const { return command_->parsed(); }
 
-void NodeRunCommand::Run(const GlobalOptions& options) const {
+LocalResult NodeRunCommand::Run(const GlobalOptions& options) const {
   // A service gets its output through a pipe. Show each line immediately.
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
   if (role_ == "control") {
@@ -45,6 +47,7 @@ void NodeRunCommand::Run(const GlobalOptions& options) const {
   } else {
     RunAgent(options);
   }
+  return {};
 }
 
 void NodeRunCommand::RunAgent(const GlobalOptions& options) const {
@@ -56,8 +59,14 @@ void NodeRunCommand::RunAgent(const GlobalOptions& options) const {
   node.inventory_scan_interval_sec = report_interval_.value_or(node.inventory_scan_interval_sec);
   node.managed_disk_trim_interval_sec =
       trim_interval_.value_or(node.managed_disk_trim_interval_sec);
+  if (node.controller_url.empty() || !node.host_private_key) {
+    throw client::ClientRequestError(
+        "The node needs the address of the control node and its own key. Use --config, or "
+        "--controller and --host-private-key.");
+  }
   hostd::NodeAgent agent(std::move(node));
-  const StopSignal stop;
+  // The node agent waits up to 30 seconds for an assignment.
+  const StopSignal stop(std::chrono::seconds(5));
   agent.Run(stop.Token());
 }
 
@@ -65,7 +74,7 @@ void NodeRunCommand::RunControl() const {
   const auto config = node_.InstalledConfig();
   const auto& control = config.controller;
   if (!control.db_path || !control.artifacts_root) {
-    throw std::runtime_error(
+    throw client::ClientRequestError(
         "The configuration file has no control node. Use \"naim-cli serve\" to run a server with "
         "options.");
   }

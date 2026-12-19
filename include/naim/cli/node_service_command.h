@@ -1,9 +1,12 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "naim/cli/local_command.h"
+#include "naim/install/config/service_state.h"
+#include "naim/install/install/launcher_install_service.h"
 
 namespace CLI {
 class App;
@@ -19,13 +22,16 @@ class NodeServiceCommand final : public LocalCommand {
   NodeServiceCommand& operator=(const NodeServiceCommand&) = delete;
 
   bool Selected() const override;
-  void Run(const GlobalOptions& options) const override;
+  LocalResult Run(const GlobalOptions& options) const override;
 
  private:
+  void AddStates(const launcher::LauncherInstallService& installation,
+                 const std::vector<launcher::ServiceState>& states, LocalResult& result) const;
+
   CLI::App* command_;
   std::string action_;
   std::vector<std::string> roles_;
-  std::string systemd_dir_;
+  std::optional<std::string> systemd_dir_;
 };
 
 }  // namespace naim::cli

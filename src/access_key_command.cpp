@@ -1,10 +1,10 @@
 #include "naim/cli/access_key_command.h"
 
 #include <CLI/CLI.hpp>
-#include <iostream>
-#include <nlohmann/json.hpp>
+#include <stdexcept>
+#include <utility>
 
-#include "naim/control/auth/access_keys.h"
+#include "naim/client/client_request_error.h"
 #include "naim/control/infra/controller_time_support.h"
 #include "naim/state/sqlite_store.h"
 
@@ -41,43 +41,44 @@ CLI::App* AccessKeyCommand::Add(CLI::App& module, const std::string& name,
 
 bool AccessKeyCommand::Selected() const { return issue_->parsed() || revoke_->parsed(); }
 
-void AccessKeyCommand::Run(const GlobalOptions&) const {
-  if (issue_->parsed()) {
-    Issue();
-  } else {
-    Revoke();
-  }
+LocalResult AccessKeyCommand::Run(const GlobalOptions&) const {
+  auto answer = issue_->parsed() ? Issue() : Revoke();
+  auto text = answer.dump() + "\n";
+  return {.answer = std::move(answer), .text = std::move(text)};
 }
 
-void AccessKeyCommand::Issue() const {
-  const auto key = controller::AccessKeys::Make(
-      {.name = name_,
-       .scopes = scopes_,
-       .plane_name = "",
-       .expires_at = controller::ControllerTimeSupport::SqlTimestampAfterSeconds(
-           lifetime_seconds_)});
+nlohmann::json AccessKeyCommand::Issue() const {
+  const auto key = Make();
   ControllerStore store(db_path_);
   store.Initialize();
   const auto account = controller::AccessKeys(store).Save(
       key, /*replace=*/false, controller::AuditActor::LocalCommand());
-  std::cout << nlohmann::json{{"id", account.id},
-                              {"name", account.name},
-                              {"scopes", nlohmann::json::parse(account.scopes_json)},
-                              {"expires_at", account.expires_at},
-                              {"secret", key.secret}}
-                   .dump()
-            << "\n";
+  return {{"id", account.id},
+          {"name", account.name},
+          {"scopes", nlohmann::json::parse(account.scopes_json)},
+          {"expires_at", account.expires_at},
+          {"secret", key.secret}};
 }
 
-void AccessKeyCommand::Revoke() const {
+controller::AccessKeys::NewKey AccessKeyCommand::Make() const {
+  try {
+    return controller::AccessKeys::Make(
+        {.name = name_,
+         .scopes = scopes_,
+         .plane_name = "",
+         .expires_at = controller::ControllerTimeSupport::SqlTimestampAfterSeconds(
+             lifetime_seconds_)});
+  } catch (const std::invalid_argument& error) {
+    throw client::ClientRequestError(error.what());
+  }
+}
+
+nlohmann::json AccessKeyCommand::Revoke() const {
   ControllerStore store(db_path_);
   store.Initialize();
   const auto account =
       controller::AccessKeys(store).Revoke(name_, controller::AuditActor::LocalCommand());
-  std::cout << nlohmann::json{
-                   {"id", account.id}, {"name", account.name}, {"revoked_at", account.revoked_at}}
-                   .dump()
-            << "\n";
+  return {{"id", account.id}, {"name", account.name}, {"revoked_at", account.revoked_at}};
 }
 
 }  // namespace naim::cli

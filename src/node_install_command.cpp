@@ -3,13 +3,17 @@
 #include <CLI/CLI.hpp>
 #include <algorithm>
 #include <filesystem>
-#include <stdexcept>
 
 #include "naim/cli/permitted_values.h"
+#include "naim/client/client_request_error.h"
 #include "naim/install/config/generated_config_loader.h"
+#include "naim/install/install/install_result_text.h"
 #include "naim/install/install/launcher_install_service.h"
+#include "naim/install/install/node_install_service.h"
 
 namespace naim::cli {
+
+using client::ClientRequestError;
 
 NodeInstallCommand::NodeInstallCommand(CLI::App& module)
     : command_(module.add_subcommand(
@@ -19,107 +23,130 @@ NodeInstallCommand::NodeInstallCommand(CLI::App& module)
       ->delimiter(',')
       ->required()
       ->check(PermittedValues({"control", "compute", "storage", "connector"}));
-  struct Description {
-    std::string name;
-    Use use;
-    std::string text;
-  };
-  const std::vector<Description> settings{
-      {"--node", Use::kAll, "The name of the node"},
-      {"--storage-root", Use::kAgent, "The folder for the disks of planes"},
-      {"--execution-mode", Use::kAgent, "The containers that this node can run. Default: mixed"},
-      {"--compose-mode", Use::kAgent, "skip: do not start the containers"},
-      {"--inventory-scan-interval-sec", Use::kAgent, "The time between two reports of the node"},
-      {"--managed-disk-trim-interval-sec", Use::kAgent, "The time between two trims of the disks"},
-      {"--controller-fingerprint", Use::kRemoteAgent,
-       "The fingerprint of the key of the control node"},
-      {"--onboarding-key-file", Use::kRemoteAgent, "The file with the key for the first connection"},
-      {"--transport", Use::kRemoteAgent, "Which side opens the connection: out, in or hybrid"},
-      {"--listen-host", Use::kControl, "The address of the control node"},
-      {"--listen-port", Use::kControl, "The port of the control node"},
-      {"--internal-listen-host", Use::kControl,
-       "The address of the control node for its containers"},
-      {"--mcp-allowed-hosts", Use::kControl,
-       "More hosts of the MCP endpoint, with a comma between them"},
-      {"--mcp-allowed-origins", Use::kControl,
-       "More web origins of the MCP endpoint, with a comma between them"},
-      {"--connector-host", Use::kConnector, "The address of the connector"},
-      {"--connector-port", Use::kConnector, "The port of the connector"},
-      {"--config", Use::kAll, "The configuration file to write (.toml)"},
-      {"--state-root", Use::kAll, "The folder for the database, the keys and the state"},
-      {"--log-root", Use::kAll, "The folder for logs"},
-      {"--systemd-dir", Use::kAll, "The folder for the services"}};
-  settings_.reserve(settings.size());
-  for (const auto& [name, use, text] : settings) {
-    auto& setting = settings_.emplace_back(name, use, std::nullopt);
-    command_->add_option(name, setting.value, text);
-  }
+  command_->add_option("--node", node_name_, "The name of the node");
+  AddOption(Use::kAgent, "--storage-root", agent_.storage_root,
+            "The folder for the disks of planes");
+  AddOption(Use::kAgent, "--execution-mode", agent_.execution_mode,
+            "The containers that this node can run. Default: mixed");
+  AddOption(Use::kAgent, "--compose-mode", agent_.compose_mode,
+            "skip: do not start the containers");
+  AddOption(Use::kAgent, "--inventory-scan-interval-sec", agent_.inventory_scan_interval_sec,
+            "The time between two reports of the node");
+  AddOption(Use::kAgent, "--managed-disk-trim-interval-sec", agent_.managed_disk_trim_interval_sec,
+            "The time between two trims of the disks");
+  AddOption(Use::kRemoteAgent, "--controller-fingerprint", connection_.controller_fingerprint,
+            "The fingerprint of the key of the control node");
+  AddOption(Use::kRemoteAgent, "--onboarding-key-file", onboarding_key_file_,
+            "The file with the key for the first connection")
+      ->check(CLI::ExistingFile);
+  AddOption(Use::kRemoteAgent, "--transport", connection_.transport_mode,
+            "Which side opens the connection: out, in or hybrid");
+  AddOption(Use::kControl, "--listen-host", control_.listen_host,
+            "The address of the control node");
+  AddOption(Use::kControl, "--listen-port", control_.listen_port, "The port of the control node");
+  AddOption(Use::kControl, "--internal-listen-host", control_.internal_listen_host,
+            "The address of the control node for its containers");
+  AddOption(Use::kControl, "--mcp-allowed-hosts", control_.mcp_allowed_hosts,
+            "More hosts of the MCP endpoint, with a comma between them");
+  AddOption(Use::kControl, "--mcp-allowed-origins", control_.mcp_allowed_origins,
+            "More web origins of the MCP endpoint, with a comma between them");
+  AddOption(Use::kConnector, "--connector-host", connector_.listen_host,
+            "The address of the connector");
+  AddOption(Use::kConnector, "--connector-port", connector_.listen_port,
+            "The port of the connector");
+  command_->add_option("--config", config_, "The configuration file to write (.toml)");
+  command_->add_option("--state-root", state_root_,
+                       "The folder for the database, the keys and the state");
+  command_->add_option("--log-root", log_root_, "The folder for logs");
+  command_->add_option("--systemd-dir", systemd_dir_, "The folder for the services");
   command_->add_flag("--skip-systemctl", skip_systemctl_, "Only write the files");
+}
+
+template <typename Value>
+CLI::Option* NodeInstallCommand::AddOption(const Use use, const std::string& name, Value& value,
+                                           const std::string& text) {
+  auto* option = command_->add_option(name, value, text);
+  role_options_.push_back({option, use});
+  return option;
 }
 
 bool NodeInstallCommand::Selected() const { return command_->parsed(); }
 
-void NodeInstallCommand::Run(const GlobalOptions& options) const {
-  if (HasAgent() && !Has("control") && !options.controller) {
-    throw std::runtime_error("A node without the role control needs --controller.");
+LocalResult NodeInstallCommand::Run(const GlobalOptions& options) const {
+  const launcher::InstallLayoutResolver layouts;
+  const launcher::ProcessRunner programs;
+  const launcher::LauncherInstallService installation(layouts, programs,
+                                                      launcher::InstalledProgram::kNaimCli);
+  const auto result =
+      launcher::NodeInstallService(installation, launcher::GeneratedConfigLoader(layouts))
+          .Install(InstallOptions(options));
+  constexpr auto kProgram = launcher::InstalledProgram::kNaimCli;
+  nlohmann::json answer{{"service", result.service}, {"status_command", result.status_command}};
+  for (const auto& [name, value] :
+       {std::pair{"node", result.node_name},
+        std::pair{"controller_url", result.controller_url},
+        std::pair{"controller_internal_url", result.controller_internal_url},
+        std::pair{"agent_public_key", result.agent_public_key.string()},
+        std::pair{"registration_command",
+                  launcher::InstallResultText::RegistrationCommand(result, kProgram)}}) {
+    if (!value.empty()) {
+      answer[name] = value;
+    }
   }
-  if (Has("connector") && HasAgent() && !Has("control")) {
-    throw std::runtime_error(
-        "The role connector needs the role control, or a computer without other roles.");
+  return {.answer = std::move(answer), .text = launcher::InstallResultText::Of(result, kProgram)};
+}
+
+launcher::NodeInstallOptions NodeInstallCommand::InstallOptions(
+    const GlobalOptions& options) const {
+  for (const auto& [option, use] : role_options_) {
+    if (option->count() > 0 && !Uses(use)) {
+      throw ClientRequestError("The option " + option->get_name() + " is not for these roles.");
+    }
   }
-  // The service has the same options for the server and for a connector without
-  // other roles.
-  const bool only_connector = !Has("control") && !HasAgent();
-  std::vector<std::string> arguments;
-  for (const auto& [name, use, value] : settings_) {
-    if (!value) {
-      continue;
-    }
-    if (!Uses(use)) {
-      throw std::runtime_error("The option " + name + " is not for these roles.");
-    }
-    if (name == "--config" && std::filesystem::path(*value).extension() != ".toml") {
-      throw std::runtime_error("The name of the configuration file must end with .toml.");
-    }
-    const bool rename = only_connector && use == Use::kConnector;
-    arguments.insert(arguments.end(),
-                     {rename ? "--listen" + name.substr(name.rfind('-')) : name, *value});
+  launcher::NodeInstallOptions node{
+      .target = {.layout = Layout(),
+                 .binary_path = std::filesystem::read_symlink("/proc/self/exe"),
+                 .skip_systemctl = skip_systemctl_},
+      .node_name = node_name_};
+  if (Has("control")) {
+    node.control = control_;
+  }
+  if (Has("connector")) {
+    node.connector = connector_;
   }
   if (HasAgent()) {
-    const std::string compute = Has("compute") ? "compute" : "";
-    const std::string storage = Has("storage") ? "storage" : "";
-    const bool both = !compute.empty() && !storage.empty();
-    arguments.insert(arguments.end(), {"--roles", compute + (both ? "," : "") + storage});
+    node.agent = agent_;
+    node.agent->compute = Has("compute");
+    node.agent->storage = Has("storage");
   }
-  if (skip_systemctl_) {
-    arguments.emplace_back("--skip-systemctl");
-  }
-  const launcher::InstallLayoutResolver layout;
-  const launcher::ProcessRunner programs;
-  const launcher::LauncherInstallService installation(layout, programs,
-                                                      launcher::InstalledProgram::kNaimCli);
-  CheckInstalledRoles(installation.ParseLayout(launcher::LauncherCommandLine(arguments)).config_path);
-  const auto self = std::filesystem::read_symlink("/proc/self/exe");
-  if (Has("control")) {
-    if (HasAgent()) {
-      arguments.emplace_back("--with-hostd");
+  if (Uses(Use::kRemoteAgent)) {
+    if (!options.controller) {
+      throw ClientRequestError("A node without the role control needs --controller.");
     }
-    if (Has("connector")) {
-      arguments.emplace_back("--with-connector");
+    node.connection = connection_;
+    node.connection->controller_url = *options.controller;
+    if (!onboarding_key_file_.empty()) {
+      node.connection->onboarding_key_file = onboarding_key_file_;
     }
-    installation.InstallController(self, launcher::LauncherCommandLine(arguments));
-  } else if (HasAgent()) {
-    arguments.insert(arguments.end(), {"--controller", *options.controller});
-    installation.InstallHostd(self, launcher::LauncherCommandLine(arguments));
-  } else {
-    installation.InstallConnector(self, launcher::LauncherCommandLine(arguments));
   }
+  return node;
+}
+
+launcher::InstallLayout NodeInstallCommand::Layout() const {
+  auto layout = launcher::InstallLayoutResolver().DefaultInstallLayout();
+  for (const auto& [value, path] : {std::pair{&config_, &layout.config_path},
+                                    std::pair{&state_root_, &layout.state_root},
+                                    std::pair{&log_root_, &layout.log_root},
+                                    std::pair{&systemd_dir_, &layout.systemd_dir}}) {
+    if (*value) {
+      *path = **value;
+    }
+  }
+  return layout;
 }
 
 bool NodeInstallCommand::Uses(const Use use) const {
   switch (use) {
-    case Use::kAll:
-      return true;
     case Use::kControl:
       return Has("control");
     case Use::kAgent:
@@ -130,27 +157,6 @@ bool NodeInstallCommand::Uses(const Use use) const {
       return Has("connector");
   }
   return false;
-}
-
-void NodeInstallCommand::CheckInstalledRoles(const std::filesystem::path& config) const {
-  if (!std::filesystem::exists(config)) {
-    return;
-  }
-  const launcher::InstallLayoutResolver layout;
-  const auto installed = launcher::GeneratedConfigLoader(layout).Load(config);
-  const auto check = [&](const bool installed_role, const bool new_role, const std::string& role) {
-    if (installed_role && !new_role) {
-      throw std::runtime_error("This computer has the role " + role +
-                               ". Give all roles of the computer with --role, or first remove the "
-                               "role from " + config.string() + ".");
-    }
-  };
-  check(installed.controller.db_path.has_value(), Has("control"), "control");
-  check(installed.hostd.node_name.has_value(), HasAgent(), "compute or storage");
-  for (const auto* role : {"compute", "storage"}) {
-    check(installed.hostd.roles.contains(role), Has(role), role);
-  }
-  check(installed.connector.listen_port.has_value(), Has("connector"), "connector");
 }
 
 bool NodeInstallCommand::Has(const std::string& role) const {
