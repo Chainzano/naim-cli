@@ -95,7 +95,8 @@ with tempfile.TemporaryDirectory(prefix="naim-node-record-") as folder:
             assert "session_state" in waits.stderr, waits
             # The record of a node whose agent went away keeps its states.
             def seen(seconds_ago, report_seconds_ago):
-                change("UPDATE registered_hosts SET session_state = 'connected', "
+                change("UPDATE registered_hosts SET registration_state = 'registered', "
+                       "onboarding_state = 'completed', session_state = 'connected', "
                        "derived_role = 'compute', last_heartbeat_at = datetime('now', ?), "
                        "last_inventory_scan_at = datetime('now', ?)",
                        f"-{seconds_ago} seconds", f"-{report_seconds_ago} seconds")
