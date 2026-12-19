@@ -5,6 +5,7 @@
 #include <regex>
 #include <sstream>
 
+#include "naim/cli/session_file.h"
 #include "naim/client/address_source.h"
 #include "naim/client/client_request_error.h"
 
@@ -14,11 +15,15 @@ using client::ClientCredentials;
 using client::ClientRequestError;
 
 client::Client ControllerConnection::Open(const GlobalOptions& options) {
-  return client::Client(Address(options), Credentials(options.key_file),
-                        {.connect_timeout = std::chrono::seconds{10},
-                         .timeout = std::chrono::seconds{options.timeout},
-                         .stream_idle_timeout = std::chrono::seconds{options.timeout},
-                         .ca_file = options.ca_file});
+  const auto address = Address(options);
+  return client::Client(address, Credentials(options.key_file, address), Options(options));
+}
+
+client::ClientOptions ControllerConnection::Options(const GlobalOptions& options) {
+  return {.connect_timeout = std::chrono::seconds{10},
+          .timeout = std::chrono::seconds{options.timeout},
+          .stream_idle_timeout = std::chrono::seconds{options.timeout},
+          .ca_file = options.ca_file};
 }
 
 std::string ControllerConnection::Address(const GlobalOptions& options) {
@@ -44,9 +49,12 @@ bool ControllerConnection::IsLocal(const std::string& address) {
   return std::regex_match(address, kLocal);
 }
 
-ClientCredentials ControllerConnection::Credentials(const std::optional<std::string>& key_file) {
+ClientCredentials ControllerConnection::Credentials(const std::optional<std::string>& key_file,
+                                                    const std::string& address) {
   if (!key_file) {
-    return ClientCredentials::FromEnvironment();
+    const auto environment = ClientCredentials::FromEnvironment();
+    const auto session = environment.Header() ? std::nullopt : SessionFile::Find(address);
+    return session ? ClientCredentials::SessionToken(*session) : environment;
   }
   std::ifstream file(*key_file);
   std::ostringstream text;

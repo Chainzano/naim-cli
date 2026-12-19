@@ -12,6 +12,7 @@
 #include "naim/cli/op_command.h"
 #include "naim/cli/operation_arguments.h"
 #include "naim/cli/operation_commands.h"
+#include "naim/cli/session_command.h"
 #include "naim/client/client_request_error.h"
 #include "naim/client/client_transport_error.h"
 
@@ -49,6 +50,7 @@ ExitCode CliApp::Execute(const int argc, const char* const* argv) {
   GlobalOptions options;
   options.AddTo(app);
   const OpCommand op(app);
+  const SessionCommand session(app);
   const ApiCommand api(app);
   const OperationCommands commands(app);
   AllowProgramOptions(app);
@@ -59,6 +61,9 @@ ExitCode CliApp::Execute(const int argc, const char* const* argv) {
   }
   if (op.Show(options.Json(), out_)) {
     return ExitCode::kDone;
+  }
+  if (const auto code = session.Run(options, AnswerWriter(options.Json(), out_, error_))) {
+    return *code;
   }
   for (const auto& call : {op.Call(in_), api.Call(in_), commands.Call(in_)}) {
     if (call) {

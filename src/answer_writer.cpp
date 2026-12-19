@@ -15,6 +15,9 @@ ExitCode AnswerWriter::Write(const client::ClientResponse& response) const {
     const auto reason = TerminalText::Line(Reason(response));
     error_ << "error: HTTP status " << response.status << (reason.empty() ? "" : ": ") << reason
            << "\n";
+    if (response.status == 401) {
+      error_ << "Sign in with naim-cli login, or use --key-file.\n";
+    }
     return ExitCode::kRefused;
   }
   const auto answer = json::parse(response.body, nullptr, false);

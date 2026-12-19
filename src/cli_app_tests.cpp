@@ -1,6 +1,7 @@
 #include "naim/cli/cli_app.h"
 
 #include <httplib.h>
+#include <unistd.h>
 
 #include <cstdlib>
 #include <filesystem>
@@ -270,13 +271,13 @@ void TestCommands() {
          "wrong request of planes start");
   Expect(run({"models", "jobs"}).code == 0 && server.Last().method == "GET",
          "wrong parent command");
-  Expect(run({"nodes", "assignments", "retry", "a"}).code == 0 && server.Last().method == "POST",
+  Expect(run({"nodes", "assignments", "retry", "--id", "5"}).code == 0 && server.Last().method == "POST",
          "wrong command below a command");
   const auto before = server.Last().path;
   for (const auto& wrong : std::vector<std::vector<std::string>>{
            {"planes", "start"},
-           {"nodes", "assignments", "retry", "a", "secret"},
-           {"nodes", "assignments", "retry", "a", "--node", "secret"},
+           {"nodes", "assignments", "retry", "--id", "5", "secret"},
+           {"nodes", "assignments", "retry", "--id", "5", "--node", "secret"},
            {"models", "jobs", "delete", "a", "secret"},
            {"planes", "start", "a", "--other", "secret"},
            {"op", "list", "--output", "secret"},
@@ -330,6 +331,77 @@ void TestConnection() {
          "an empty name of the key file is the credential of the environment");
 }
 
+// A controller that checks only the steps of the sign-in. The check of the
+// signature is in cli_session_http_service_tests.
+void TestLogin() {
+  const auto folder = std::filesystem::temp_directory_path() /
+                      ("naim-cli-login-" + std::to_string(getpid()));
+  std::filesystem::create_directories(folder);
+  setenv("XDG_CONFIG_HOME", folder.c_str(), 1);
+  unsetenv("NAIM_CONTROLLER");
+  unsetenv("NAIM_CONTROLLER_BEARER_TOKEN");
+  const auto key = (folder / "key").string();
+  Expect(std::system(("ssh-keygen -q -t ed25519 -N '' -f '" + key + "'").c_str()) == 0,
+         "cannot make a key");
+
+  httplib::Server server;
+  std::string host = "127.0.0.1";
+  json challenge;
+  json verify;
+  std::string token;
+  server.Post("/api/v1/auth/cli/challenge", [&](const auto& request, auto& response) {
+    challenge = json::parse(request.body);
+    const auto message = "naim-cli-auth\n" + host + "\nalice\nrandom\n";
+    response.set_content(json{{"challenge_id", "c"}, {"message", message}}.dump(),
+                         "application/json");
+  });
+  server.Post("/api/v1/auth/cli/verify", [&](const auto& request, auto& response) {
+    verify = json::parse(request.body);
+    response.set_content(R"({"token":"secret","expires_at":"2099"})", "application/json");
+  });
+  server.Get("/api/v1/planes", [&](const auto& request, auto& response) {
+    token = request.get_header_value("X-NAIM-Session-Token");
+    response.status = token.empty() ? 401 : 200;
+    response.set_content("{}", "application/json");
+  });
+  server.Post("/api/v1/auth/logout",
+              [](const auto&, auto& response) { response.set_content("{}", "application/json"); });
+  const auto address = "127.0.0.1:" + std::to_string(server.bind_to_any_port("127.0.0.1"));
+  std::thread thread([&] { server.listen_after_bind(); });
+  server.wait_until_ready();
+
+  const auto refused = Run({"planes", "list", "--controller", address});
+  const auto login =
+      Run({"login", "alice", "--ssh-key", key, "--controller", address, "--output", "json"});
+  const auto list = Run({"planes", "list", "--controller", "http://" + address + "/"});
+  const auto permissions = std::filesystem::status(folder / "naim" / "sessions.json").permissions();
+  const auto logout = Run({"logout", "--controller", address});
+  const auto after = Run({"planes", "list", "--controller", address});
+  host = "other.example.com";
+  verify = nullptr;
+  const auto relayed = Run({"login", "alice", "--ssh-key", key, "--controller", address});
+  const auto no_key = Run({"login", "alice", "--ssh-key", "/nonexistent", "--controller", address});
+  server.stop();
+  thread.join();
+  std::filesystem::remove_all(folder);
+  setenv("XDG_CONFIG_HOME", "/nonexistent", 1);
+
+  Expect(refused.code == 1 && refused.error.contains("naim-cli login"), "there is no hint");
+  Expect(login.code == 0 && !login.out.contains("secret") && login.out.contains("2099"),
+         "wrong login: " + login.out + login.error);
+  Expect(challenge.at("username") == "alice" &&
+             challenge.at("fingerprint").get<std::string>().starts_with("SHA256:"),
+         "wrong challenge request");
+  Expect(list.code == 0, "the session is not used");
+  Expect(permissions == (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write),
+         "another user can read the session");
+  Expect(logout.code == 0 && after.code == 1, "the session does not end");
+  Expect(relayed.code == 2 && verify.is_null() && relayed.error.contains("another host"),
+         "the message of another controller gets a signature");
+  Expect(no_key.code == 2 && no_key.error.contains("ssh-keygen cannot use"),
+         "a missing key is accepted");
+}
+
 }  // namespace
 
 int cli_app_tests() {
@@ -342,5 +414,6 @@ int cli_app_tests() {
   TestArguments();
   TestCommands();
   TestConnection();
+  TestLogin();
   return 0;
 }

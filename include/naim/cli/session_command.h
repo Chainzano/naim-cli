@@ -1,0 +1,38 @@
+#pragma once
+
+#include <optional>
+#include <string>
+
+#include "naim/cli/answer_writer.h"
+#include "naim/cli/exit_code.h"
+#include "naim/cli/global_options.h"
+
+namespace CLI {
+class App;
+}
+
+namespace naim::cli {
+
+// The commands "login" and "logout": a session for a person with an SSH key.
+class SessionCommand final {
+ public:
+  explicit SessionCommand(CLI::App& app);
+  SessionCommand(const SessionCommand&) = delete;
+  SessionCommand& operator=(const SessionCommand&) = delete;
+
+  // nullopt: the command line has another command.
+  std::optional<ExitCode> Run(const GlobalOptions& options, const AnswerWriter& answer) const;
+
+ private:
+  ExitCode Login(const GlobalOptions& options, const AnswerWriter& answer) const;
+  static ExitCode Logout(const GlobalOptions& options, const AnswerWriter& answer);
+  // The option, or the first key of the user with a usual name.
+  std::string KeyFile() const;
+
+  CLI::App* login_ = nullptr;
+  CLI::App* logout_ = nullptr;
+  std::string username_;
+  std::optional<std::string> ssh_key_;
+};
+
+}  // namespace naim::cli

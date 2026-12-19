@@ -1,0 +1,87 @@
+#include "naim/cli/session_command.h"
+
+#include <CLI/CLI.hpp>
+#include <cstdlib>
+#include <filesystem>
+
+#include "naim/cli/controller_connection.h"
+#include "naim/cli/session_file.h"
+#include "naim/cli/ssh_keygen.h"
+#include "naim/client/client_request_error.h"
+#include "naim/client/client_transport_error.h"
+#include "naim/client/sign_in.h"
+
+namespace naim::cli {
+
+SessionCommand::SessionCommand(CLI::App& app) {
+  login_ = app.add_subcommand(
+      "login", "Sign in with an SSH key of your account. Add the public key in the Web UI before");
+  login_->subcommand_fallthrough(false);
+  login_->add_option("username", username_, "The name of the account")->required();
+  login_->add_option("--ssh-key", ssh_key_,
+                     "The file of the key. Default: ~/.ssh/id_ed25519, id_ecdsa or id_rsa");
+  logout_ = app.add_subcommand("logout", "End the session of login");
+  logout_->subcommand_fallthrough(false);
+}
+
+std::optional<ExitCode> SessionCommand::Run(const GlobalOptions& options,
+                                            const AnswerWriter& answer) const {
+  if (login_->parsed()) {
+    return Login(options, answer);
+  }
+  if (logout_->parsed()) {
+    return Logout(options, answer);
+  }
+  return std::nullopt;
+}
+
+ExitCode SessionCommand::Login(const GlobalOptions& options, const AnswerWriter& answer) const {
+  const auto address = ControllerConnection::Address(options);
+  SshKeygen key(KeyFile());
+  auto response =
+      client::SignIn(address, ControllerConnection::Options(options)).Run(username_, key);
+  if (response.Succeeded()) {
+    auto session = response.Json();
+    if (!session.contains("token") || !session.at("token").is_string()) {
+      throw client::ClientTransportError("The controller gave a wrong answer to the sign-in.");
+    }
+    SessionFile::Save(address, session.at("token").get<std::string>());
+    // The token is a credential, so the program does not show it.
+    session.erase("token");
+    response.body = session.dump();
+  }
+  return answer.Write(response);
+}
+
+ExitCode SessionCommand::Logout(const GlobalOptions& options, const AnswerWriter& answer) {
+  const auto address = ControllerConnection::Address(options);
+  const auto token = SessionFile::Find(address);
+  if (!token) {
+    throw client::ClientRequestError("There is no session for this controller.");
+  }
+  const client::Client client(address, client::ClientCredentials::SessionToken(*token),
+                              ControllerConnection::Options(options));
+  const auto response =
+      client.Call({.operation = "access.logout", .body = nlohmann::json::object()});
+  if (response.Succeeded()) {
+    SessionFile::Remove(address);
+  }
+  return answer.Write(response);
+}
+
+std::string SessionCommand::KeyFile() const {
+  if (ssh_key_) {
+    return *ssh_key_;
+  }
+  if (const char* home = std::getenv("HOME"); home != nullptr) {
+    for (const auto* name : {"id_ed25519", "id_ecdsa", "id_rsa"}) {
+      const auto path = std::filesystem::path(home) / ".ssh" / name;
+      if (std::filesystem::exists(path)) {
+        return path.string();
+      }
+    }
+  }
+  throw client::ClientRequestError("There is no SSH key in ~/.ssh. Use --ssh-key.");
+}
+
+}  // namespace naim::cli
