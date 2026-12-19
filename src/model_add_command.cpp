@@ -1,9 +1,8 @@
 #include "naim/cli/model_add_command.h"
 
 #include <CLI/CLI.hpp>
-#include <format>
 #include <ostream>
-#include <sstream>
+#include <utility>
 
 #include "naim/cli/terminal_text.h"
 #include "naim/client/client_request_error.h"
@@ -50,29 +49,15 @@ ExitCode ModelAddCommand::Run(const CommandContext& context) const {
 }
 
 json ModelAddCommand::Download(const json& repository) const {
-  const auto name = repository_.substr(repository_.find('/') + 1);
   const auto variants = repository.value("variants", json::array());
-  json body;
-  if (!quantization_ && (all_ || variants.empty())) {
-    body = {{"source_type", "huggingface_repo"},
-            {"source_repo", repository_},
-            {"source_revision", revision_},
-            {"format", "model-directory"},
-            {"model_id", model_id_.value_or(name)},
-            {"target_subdir", folder_.value_or(repository_)}};
-  } else {
-    const auto variant = Variant(variants);
-    const auto quantization = variant.at("quantization").get<std::string>();
-    body = {{"source_urls", json::array()},
-            {"format", "gguf"},
-            {"model_id", model_id_.value_or(name + "-" + quantization)},
-            {"target_subdir", folder_.value_or(repository_ + "/" + quantization)}};
-    for (const auto& file : variant.at("files")) {
-      body["source_urls"].push_back(FileUrl(file.get<std::string>()));
+  auto body = !quantization_ && (all_ || variants.empty()) ? repository.at("download")
+                                                          : Variant(variants).at("download");
+  for (const auto& [field, value] : {std::pair("model_id", model_id_),
+                                     std::pair("target_subdir", folder_),
+                                     std::pair("target_node_name", node_)}) {
+    if (value) {
+      body[field] = *value;
     }
-  }
-  if (node_) {
-    body["target_node_name"] = *node_;
   }
   return body;
 }
@@ -99,26 +84,6 @@ json ModelAddCommand::Variant(const json& variants) const {
                       : "Use --quantization with one of:" + known + ". Or use --all.");
   }
   return selected;
-}
-
-std::string ModelAddCommand::FileUrl(const std::string& file) const {
-  auto url = "https://huggingface.co/" + repository_ + "/resolve/" + Encode(revision_);
-  std::istringstream parts(file);
-  for (std::string part; std::getline(parts, part, '/');) {
-    url += "/" + Encode(part);
-  }
-  return url;
-}
-
-std::string ModelAddCommand::Encode(const std::string& text) {
-  std::string encoded;
-  for (const unsigned char letter : text) {
-    const bool plain = (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z') ||
-                       (letter >= '0' && letter <= '9') ||
-                       std::string_view("-_.~!'()*").contains(static_cast<char>(letter));
-    encoded += plain ? std::string(1, static_cast<char>(letter)) : std::format("%{:02X}", letter);
-  }
-  return encoded;
 }
 
 }  // namespace naim::cli

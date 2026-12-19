@@ -4,6 +4,7 @@
 #include <iostream>
 #include <stdexcept>
 
+#include "naim/core/node_program.h"
 #include "naim/host/app/hostd_composition_root.h"
 #include "naim/host/state_apply/hostd_assignment_service.h"
 
@@ -21,7 +22,7 @@ bool NodeDisksTrimCommand::Selected() const { return command_->parsed(); }
 
 void NodeDisksTrimCommand::Run(const GlobalOptions& options) const {
   const auto result =
-      hostd::HostdCompositionRoot().assignments().TrimManagedDisks(
+      hostd::HostdCompositionRoot(NodeProgram::kNaimCli).assignments().TrimManagedDisks(
           node_.Resolve(options).runtime_root);
   std::cout << result.dump() << "\n";
   if (result.value("failed", 0U) > 0U) {

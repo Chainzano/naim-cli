@@ -29,6 +29,8 @@ PlaneEditCommand::PlaneEditCommand(CLI::App& module)
                        "Take the changed desired state from this file, without an editor");
   command_->add_flag("--restart", restart_,
                      "Restart the plane if this is necessary to apply the change");
+  command_->add_flag("--detach-data", detach_data_,
+                     "Save a change after which a service does not use its stored data");
   command_->footer("Operations: planes.get, planes.validate, planes.update, planes.restart");
 }
 
@@ -41,7 +43,8 @@ ExitCode PlaneEditCommand::Run(const CommandContext& context) const {
     return context.answer.Write(stored);
   }
   const auto state = stored.Json().value("desired_state_v2", json());
-  if (!state.is_object()) {
+  const auto generation = stored.Json().value("desired_generation", json());
+  if (!state.is_object() || !generation.is_number_integer()) {
     throw client::ClientTransportError("The controller gave no desired state of the plane.");
   }
   const auto file = file_ ? *file_ : MakeDraft(state);
@@ -54,7 +57,7 @@ ExitCode PlaneEditCommand::Run(const CommandContext& context) const {
     if (patch.empty()) {
       context.error << "There is no change.\n";
     } else {
-      code = Save(context, state, patch);
+      code = Save(context, generation.get<int>(), state, patch);
     }
   } catch (const std::exception&) {
     context.error << "Your text is in " << file << ".\n";
@@ -119,24 +122,40 @@ json PlaneEditCommand::Patch(const json& state, const json& changed) {
   return patch;
 }
 
-ExitCode PlaneEditCommand::Save(const CommandContext& context, const json& state,
-                                const json& patch) const {
+bool PlaneEditCommand::Accepted(const CommandContext& context, const json& check) const {
+  for (const auto& error : check.value("errors", json::array())) {
+    context.error << "error: "
+                  << TerminalText::Line(error.is_string() ? error.get<std::string>()
+                                                          : error.dump())
+                  << "\n";
+  }
+  bool detaches_data = false;
+  for (const auto& warning : check.value("warnings", json::array())) {
+    detaches_data = detaches_data || warning.value("detaches_data", false);
+    context.error << "warning: " << TerminalText::Line(warning.value("message", "")) << "\n";
+  }
+  if (!check.value("valid", false)) {
+    return false;
+  }
+  if (detaches_data && !detach_data_) {
+    context.error << "Nothing is saved. To save the change, use --detach-data.\n";
+    return false;
+  }
+  return true;
+}
+
+ExitCode PlaneEditCommand::Save(const CommandContext& context, int generation,
+                                const json& state, const json& patch) const {
   const auto check = context.client.Call(
       {.operation = "planes.validate", .body = json{{"plane_name", plane_}, {"patch", patch}}});
   if (!check.Succeeded()) {
     return context.answer.Write(check);
   }
-  if (const auto answer = check.Json(); !answer.value("valid", false)) {
-    for (const auto& error : answer.value("errors", json::array())) {
-      context.error << "error: "
-                    << TerminalText::Line(error.is_string() ? error.get<std::string>()
-                                                            : error.dump())
-                    << "\n";
-    }
+  if (!Accepted(context, check.Json())) {
     return ExitCode::kRefused;
   }
-  // A patch replaces a complete list. Without this check it can remove the
-  // change of another user.
+  // A patch replaces a complete list, so it can remove the change of another
+  // user. A change of only the selected Skills keeps the generation.
   const auto current =
       context.client.Call({.operation = "planes.get", .arguments = {{"id", plane_}}});
   if (!current.Succeeded()) {
@@ -146,9 +165,10 @@ ExitCode PlaneEditCommand::Save(const CommandContext& context, const json& state
     context.error << "error: The plane changed while you edited it. Nothing is saved.\n";
     return ExitCode::kRefused;
   }
-  const auto saved = context.client.Call({.operation = "planes.update",
-                                          .arguments = {{"id", plane_}},
-                                          .body = json{{"patch", patch}}});
+  const auto saved =
+      context.client.Call({.operation = "planes.update",
+                           .arguments = {{"id", plane_}},
+                           .body = json{{"patch", patch}, {"expected_generation", generation}}});
   const bool needs_restart =
       saved.Succeeded() && saved.Json().value("restart_required", false);
   if (needs_restart && restart_) {

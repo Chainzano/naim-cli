@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -98,6 +99,76 @@ void TestFirstAdministrator() {
              1,
          "a second first administrator");
   Expect(store.LoadUserCount() == 1, "the refused command adds a user");
+}
+
+void TestAccessKey() {
+  Computer computer;
+  const std::vector<std::string> key{"--db", computer.db, "--name", "release"};
+  const auto run = [&](const std::string& action, std::vector<std::string> options) {
+    std::vector<std::string> arguments{"access", "key", action};
+    arguments.insert(arguments.end(), key.begin(), key.end());
+    arguments.insert(arguments.end(), options.begin(), options.end());
+    return computer.Run(arguments);
+  };
+  const std::vector<std::string> good{"--scopes", "controller:read,planes:write",
+                                      "--expires-in-sec", "600"};
+  Expect(run("issue", good) == 2 && !std::filesystem::exists(computer.db),
+         "the command makes a database");
+  Expect(computer.Run({"db", "init", "--db", computer.db}) == 0, "no database: " + computer.error);
+  for (const char* lifetime : {"0", "59", "7201", "x"}) {
+    Expect(run("issue", {"--scopes", "controller:read", "--expires-in-sec", lifetime}) == 2,
+           std::string("a key with the life ") + lifetime);
+  }
+  Expect(run("issue", {"--scopes", "root:all", "--expires-in-sec", "600"}) == 1,
+         "an unknown scope is accepted");
+
+  Expect(run("issue", good) == 0, "no key: " + computer.error);
+  const auto issued = nlohmann::json::parse(computer.out);
+  const auto secret = issued.at("secret").get<std::string>();
+  naim::ControllerStore store(computer.db);
+  const auto hash = naim::ComputeSha256Hex(secret);
+  const auto account = store.LoadActiveServiceAccountByTokenHash(hash);
+  Expect(account && account->name == "release" && issued.at("expires_at") == account->expires_at &&
+             account->expires_at < "2099" && issued.at("scopes").size() == 2,
+         "the key does not open the control node: " + issued.at("name").dump());
+  Expect(run("issue", good) == 1, "a second key with the same name");
+
+  Expect(run("revoke", {}) == 0 && !store.LoadActiveServiceAccountByTokenHash(hash),
+         "the key is not revoked: " + computer.error);
+  const auto revoked = computer.out;
+  Expect(run("revoke", {}) == 0 && computer.out == revoked, "a second revocation is not the same");
+  Expect(computer.Run({"access", "key", "revoke", "--db", computer.db, "--name", "no"}) == 1,
+         "an unknown key is revoked");
+  const auto events = store.LoadAuthAuditEvents();
+  Expect(events.size() == 2 && events.front().event_type == "access_key.revoke" &&
+             events.back().event_type == "access_key.issue",
+         "the audit log does not have the two changes");
+  for (const auto& event : events) {
+    Expect(!event.detail_json.contains(secret), "the audit log has the secret");
+  }
+}
+
+void TestNodeReleaseQueue() {
+  Computer computer;
+  Expect(computer.Run({"db", "init", "--db", computer.db}) == 0, "no database: " + computer.error);
+  const auto queue = [&](const std::string& images) {
+    const auto manifest =
+        computer.Write("manifest.json", R"({"tag": "r1", "images": )" + images + "}");
+    return computer.Run(
+        {"nodes", "release", "queue", "--db", computer.db, "--manifest", manifest});
+  };
+  Expect(queue(R"({"web-ui": "web-ui:1"})") == 1 && computer.error.contains("naim-cli"),
+         "a manifest without an image for nodes: " + computer.error);
+  Expect(queue(R"({"naim-cli": "naim-cli:1"})") == 0 &&
+             nlohmann::json::parse(computer.out).at("cli_image") == "naim-cli:1",
+         "the release is not queued: " + computer.error);
+  std::istringstream manifest(R"({"tag": "r2", "images": {"naim-cli": "naim-cli:2"}})");
+  auto* before = std::cin.rdbuf(manifest.rdbuf());
+  const int code =
+      computer.Run({"nodes", "release", "queue", "--db", computer.db, "--manifest", "-"});
+  std::cin.rdbuf(before);
+  Expect(code == 0 && nlohmann::json::parse(computer.out).at("release_tag") == "r2",
+         "the manifest of the standard input is not queued: " + computer.error);
 }
 
 void TestNodeConnect() {
@@ -244,6 +315,8 @@ void TestConnectorInstall() {
 
 int local_commands_tests() {
   TestFirstAdministrator();
+  TestAccessKey();
+  TestNodeReleaseQueue();
   TestNodeConnect();
   TestNodeState();
   TestNodeInstall();

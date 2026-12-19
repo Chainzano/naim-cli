@@ -4,6 +4,7 @@
 #include <iostream>
 
 #include "naim/cli/permitted_values.h"
+#include "naim/core/node_program.h"
 #include "naim/host/app/hostd_composition_root.h"
 #include "naim/host/cli/hostd_command_line.h"
 #include "naim/host/observation/hostd_observation_service.h"
@@ -52,7 +53,7 @@ void NodeStateCommand::Run(const GlobalOptions& options) const {
   const auto node = node_.Resolve(options);
   const auto db_path = db_path_.value_or(node.db_path);
   const auto artifacts_root = artifacts_root_.value_or(node.artifacts_root);
-  const hostd::HostdCompositionRoot services;
+  const hostd::HostdCompositionRoot services(NodeProgram::kNaimCli);
   if (show_->parsed()) {
     services.observations().ShowLocalState(node.node_name, node.state_root);
   } else if (runtime_status_->parsed()) {
