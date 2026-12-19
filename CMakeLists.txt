@@ -17,12 +17,12 @@ target_include_directories(naim-cli-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/inc
 target_link_libraries(
   naim-cli-core
   PUBLIC
-    naim-client
-    naim-operations
-    naim-api
-    naim-hostd-core
-    naim-launcher-core
-    naim-server-connector-core
+    Naim::Client
+    Naim::Operations
+    Naim::Api
+    Naim::Host
+    Naim::Install
+    Naim::Connector
   PRIVATE
     CLI11::CLI11
 )
