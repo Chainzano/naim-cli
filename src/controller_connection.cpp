@@ -5,6 +5,7 @@
 #include <regex>
 #include <sstream>
 
+#include "naim/cli/private_file.h"
 #include "naim/cli/session_file.h"
 #include "naim/client/address_source.h"
 #include "naim/client/client_request_error.h"
@@ -56,6 +57,7 @@ ClientCredentials ControllerConnection::Credentials(const std::optional<std::str
     const auto session = environment.Header() ? std::nullopt : SessionFile::Find(address);
     return session ? ClientCredentials::SessionToken(*session) : environment;
   }
+  PrivateFile::Check(*key_file);
   std::ifstream file(*key_file);
   std::ostringstream text;
   text << file.rdbuf();
