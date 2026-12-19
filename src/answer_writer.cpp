@@ -1,0 +1,38 @@
+#include "naim/cli/answer_writer.h"
+
+#include <nlohmann/json.hpp>
+#include <ostream>
+
+namespace naim::cli {
+
+using nlohmann::json;
+
+ExitCode AnswerWriter::Write(const client::ClientResponse& response) const {
+  if (!response.Succeeded()) {
+    const auto reason = Reason(response);
+    error_ << "error: HTTP status " << response.status << (reason.empty() ? "" : ": ") << reason
+           << "\n";
+    return ExitCode::kRefused;
+  }
+  const auto answer = json::parse(response.body, nullptr, false);
+  if (answer.is_discarded()) {
+    // For example a file.
+    out_ << response.body;
+  } else {
+    out_ << answer.dump(2) << "\n";
+  }
+  return ExitCode::kDone;
+}
+
+std::string AnswerWriter::Reason(const client::ClientResponse& response) {
+  const auto answer = json::parse(response.body, nullptr, false);
+  for (const auto* path : {"/error/message", "/message", "/error"}) {
+    const json::json_pointer pointer(path);
+    if (answer.is_object() && answer.contains(pointer) && answer.at(pointer).is_string()) {
+      return answer.at(pointer).get<std::string>();
+    }
+  }
+  return answer.is_discarded() ? response.body.substr(0, 500) : answer.dump();
+}
+
+}  // namespace naim::cli
