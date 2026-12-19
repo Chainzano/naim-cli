@@ -349,6 +349,7 @@ void TestLogin() {
   json challenge;
   json verify;
   std::string token;
+  std::string ended;
   server.Post("/api/v1/auth/cli/challenge", [&](const auto& request, auto& response) {
     challenge = json::parse(request.body);
     const auto message = "naim-cli-auth\n" + host + "\nalice\nrandom\n";
@@ -365,7 +366,10 @@ void TestLogin() {
     response.set_content("{}", "application/json");
   });
   server.Post("/api/v1/auth/logout",
-              [](const auto&, auto& response) { response.set_content("{}", "application/json"); });
+              [&](const auto& request, auto& response) {
+                ended = request.get_header_value("X-NAIM-Session-Token");
+                response.set_content("{}", "application/json");
+              });
   const auto address = "127.0.0.1:" + std::to_string(server.bind_to_any_port("127.0.0.1"));
   std::thread thread([&] { server.listen_after_bind(); });
   server.wait_until_ready();
@@ -377,6 +381,11 @@ void TestLogin() {
   const auto permissions = std::filesystem::status(folder / "naim" / "sessions.json").permissions();
   const auto logout = Run({"logout", "--controller", address});
   const auto after = Run({"planes", "list", "--controller", address});
+  // The file of the sessions cannot be in a file.
+  ended.clear();
+  setenv("XDG_CONFIG_HOME", key.c_str(), 1);
+  const auto not_kept = Run({"login", "alice", "--ssh-key", key, "--controller", address});
+  setenv("XDG_CONFIG_HOME", folder.c_str(), 1);
   host = "other.example.com";
   verify = nullptr;
   const auto relayed = Run({"login", "alice", "--ssh-key", key, "--controller", address});
@@ -396,6 +405,7 @@ void TestLogin() {
   Expect(permissions == (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write),
          "another user can read the session");
   Expect(logout.code == 0 && after.code == 1, "the session does not end");
+  Expect(not_kept.code == 3 && ended == "secret", "a session without a file continues");
   Expect(relayed.code == 2 && verify.is_null() && relayed.error.contains("another host"),
          "the message of another controller gets a signature");
   Expect(no_key.code == 2 && no_key.error.contains("ssh-keygen cannot use"),

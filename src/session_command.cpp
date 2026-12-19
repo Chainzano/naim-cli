@@ -45,7 +45,7 @@ ExitCode SessionCommand::Login(const GlobalOptions& options, const AnswerWriter&
     if (!session.contains("token") || !session.at("token").is_string()) {
       throw client::ClientTransportError("The controller gave a wrong answer to the sign-in.");
     }
-    SessionFile::Save(address, session.at("token").get<std::string>());
+    Save(options, address, session.at("token").get<std::string>());
     // The token is a credential, so the program does not show it.
     session.erase("token");
     response.body = session.dump();
@@ -59,14 +59,33 @@ ExitCode SessionCommand::Logout(const GlobalOptions& options, const AnswerWriter
   if (!token) {
     throw client::ClientRequestError("There is no session for this controller.");
   }
-  const client::Client client(address, client::ClientCredentials::SessionToken(*token),
-                              ControllerConnection::Options(options));
-  const auto response =
-      client.Call({.operation = "access.logout", .body = nlohmann::json::object()});
+  const auto response = End(options, address, *token);
   if (response.Succeeded()) {
-    SessionFile::Remove(address);
+    try {
+      SessionFile::Remove(address);
+    } catch (const std::exception& error) {
+      throw client::ClientTransportError(std::string("The session ended. ") + error.what());
+    }
   }
   return answer.Write(response);
+}
+
+void SessionCommand::Save(const GlobalOptions& options, const std::string& address,
+                          const std::string& token) {
+  try {
+    SessionFile::Save(address, token);
+  } catch (const std::exception& error) {
+    // Without the file the user cannot end the session.
+    End(options, address, token);
+    throw client::ClientTransportError(error.what());
+  }
+}
+
+client::ClientResponse SessionCommand::End(const GlobalOptions& options,
+                                           const std::string& address, const std::string& token) {
+  const client::Client client(address, client::ClientCredentials::SessionToken(token),
+                              ControllerConnection::Options(options));
+  return client.Call({.operation = "access.logout", .body = nlohmann::json::object()});
 }
 
 std::string SessionCommand::KeyFile() const {

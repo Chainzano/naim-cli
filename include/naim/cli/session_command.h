@@ -6,6 +6,7 @@
 #include "naim/cli/answer_writer.h"
 #include "naim/cli/exit_code.h"
 #include "naim/cli/global_options.h"
+#include "naim/client/client.h"
 
 namespace CLI {
 class App;
@@ -26,6 +27,11 @@ class SessionCommand final {
  private:
   ExitCode Login(const GlobalOptions& options, const AnswerWriter& answer) const;
   static ExitCode Logout(const GlobalOptions& options, const AnswerWriter& answer);
+  // A session that the program cannot keep ends at once.
+  static void Save(const GlobalOptions& options, const std::string& address,
+                   const std::string& token);
+  static client::ClientResponse End(const GlobalOptions& options, const std::string& address,
+                                    const std::string& token);
   // The option, or the first key of the user with a usual name.
   std::string KeyFile() const;
 
