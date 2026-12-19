@@ -11,12 +11,14 @@
 #include <vector>
 
 #include "naim/cli/cli_app.h"
+#include "naim/host/app/hostd_desired_state_path_support.h"
 #include "naim/host/app/hostd_local_state_path_support.h"
 #include "naim/host/app/hostd_local_state_repository.h"
 #include "naim/install/install/launcher_install_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/demo_state.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/state_json.h"
 
 namespace {
 
@@ -289,6 +291,34 @@ void TestNodeStateHasNoToken() {
          "the answer has a token of the plane, or no state: " + computer.error);
 }
 
+// Only the state on the disk has the tokens of the plane. This is no work.
+void TestPlanOfUnchangedPlane() {
+  Computer computer;
+  const auto state = naim::BuildDemoState();
+  const auto node = state.instances.at(0).node_name;
+  const auto folder = computer.folder.string();
+  naim::ControllerStore store(computer.db);
+  store.Initialize();
+  store.ReplaceDesiredState(state, 1);
+  const std::vector<std::string> plan{
+      "node", "state",          "plan",     "--db",         computer.db, "--node",
+      node,   "--storage-root", "/storage", "--state-root", folder,      "--artifacts-root",
+      folder};
+  const naim::hostd::HostdLocalStatePathSupport paths;
+  const naim::hostd::HostdLocalStateRepository repository(paths);
+  auto applied = naim::SliceDesiredStateForNode(
+      naim::hostd::HostdDesiredStatePathSupport().RebaseStateForRuntimeRoot(
+          *store.LoadDesiredState(), "/storage", std::nullopt),
+      node);
+  applied.instances.at(0).environment["NAIM_PLANE_RUNTIME_TOKEN"] = "secret-1";
+  repository.SaveLocalAppliedState(folder, node, applied, applied.plane_name);
+  const auto work = Answer(computer, plan);
+  Expect(work.at("operations").empty(), "an unchanged plane has work: " + work.dump());
+  Expect(computer.Run(plan) == 0 && computer.out.contains("host-plans") &&
+             !computer.out.contains("- ["),
+         "the text shows work for an unchanged plane: " + computer.out);
+}
+
 void TestNodeState() {
   Computer computer;
   const auto state = computer.folder.string();
@@ -427,6 +457,7 @@ int local_commands_tests() {
   TestNodeConnect();
   TestNodeState();
   TestNodeStateHasNoToken();
+  TestPlanOfUnchangedPlane();
   TestNodeInstall();
   TestConnectorInstall();
   return 0;
