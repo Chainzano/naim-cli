@@ -29,8 +29,10 @@ NodeConnectCommand::NodeConnectCommand(CLI::App& module)
 
 bool NodeConnectCommand::Selected() const { return command_->parsed(); }
 
-void NodeConnectCommand::Run(const GlobalOptions&) const {
+LocalResult NodeConnectCommand::Run(const GlobalOptions&) const {
   launcher::HostdRegistrationService().Connect(node_);
+  return {.answer = {{"node", node_.node_name}, {"registration_state", "registered"}},
+          .text = "registered hostd node=" + node_.node_name + "\n"};
 }
 
 }  // namespace naim::cli

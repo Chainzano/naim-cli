@@ -17,7 +17,7 @@ class NodeRunCommand final : public LocalCommand {
   NodeRunCommand& operator=(const NodeRunCommand&) = delete;
 
   bool Selected() const override;
-  void Run(const GlobalOptions& options) const override;
+  LocalResult Run(const GlobalOptions& options) const override;
 
  private:
   void RunAgent(const GlobalOptions& options) const;

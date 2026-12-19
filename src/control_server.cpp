@@ -1,10 +1,12 @@
 #include "naim/cli/control_server.h"
 
-#include <cstdlib>
 #include <filesystem>
 #include <stdexcept>
 
 #include "naim/api/server/control_node.h"
+#include "naim/api/settings/control_node_settings_loader.h"
+#include "naim/core/stop_signal.h"
+#include "naim/settings/environment.h"
 
 namespace naim::cli {
 
@@ -12,11 +14,20 @@ void ControlServer::Run(controller::ControlNodeOptions options, const std::strin
   std::filesystem::create_directories(
       std::filesystem::absolute(options.db_path).parent_path());
   std::filesystem::create_directories(options.artifacts_root);
-  // Some services of the library read these addresses from the environment. A
-  // value of the operator has priority.
-  const auto give = [](const char* name, const std::string& value) {
+  options.settings = Settings(options, node_name);
+  const StopSignal stop(controller::ControlNode::kStopLimit);
+  if (controller::ControlNode(std::move(options)).Serve(stop.Token()) != 0) {
+    throw std::runtime_error("The server stopped with an error.");
+  }
+}
+
+controller::ControlNodeSettings ControlServer::Settings(
+    const controller::ControlNodeOptions& options, const std::string& node_name) {
+  auto environment = Environment::OfProcess();
+  // A value of the operator has priority.
+  const auto give = [&environment](const char* name, const std::string& value) {
     if (!value.empty()) {
-      setenv(name, value.c_str(), 0);
+      environment.SetDefault(name, value);
     }
   };
   const auto port = std::to_string(options.listen_port);
@@ -29,16 +40,13 @@ void ControlServer::Run(controller::ControlNodeOptions options, const std::strin
          "http://" + *options.internal_listen_host + ":" + port);
   }
   give("NAIM_HOSTD_NODE_NAME", node_name);
-  // The dashboard reads this address. It must not name a Skills Factory that
+  const controller::ControlNodeSettingsLoader loader(environment);
+  auto settings = loader.Load();
+  settings.control.telemetry = loader.Telemetry();
+  // The dashboard shows this address. It must not name a Skills Factory that
   // this server does not use.
-  if (options.skills_factory_upstream) {
-    setenv("NAIM_SKILLS_FACTORY_UPSTREAM", options.skills_factory_upstream->c_str(), 1);
-  } else {
-    unsetenv("NAIM_SKILLS_FACTORY_UPSTREAM");
-  }
-  if (controller::ControlNode(std::move(options)).Serve() != 0) {
-    throw std::runtime_error("The server stopped with an error.");
-  }
+  settings.control.upstreams.skills_factory = options.skills_factory_upstream.value_or("");
+  return settings;
 }
 
 }  // namespace naim::cli

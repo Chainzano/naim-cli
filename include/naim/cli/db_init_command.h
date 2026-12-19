@@ -18,7 +18,7 @@ class DbInitCommand final : public LocalCommand {
   DbInitCommand& operator=(const DbInitCommand&) = delete;
 
   bool Selected() const override;
-  void Run(const GlobalOptions& options) const override;
+  LocalResult Run(const GlobalOptions& options) const override;
 
  private:
   CLI::App* command_;

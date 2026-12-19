@@ -1,6 +1,7 @@
 #pragma once
 
 #include <iosfwd>
+#include <nlohmann/json_fwd.hpp>
 #include <string>
 
 #include "naim/cli/exit_code.h"
@@ -16,6 +17,7 @@ class AnswerWriter final {
       : json_(json), out_(out), error_(error) {}
 
   ExitCode Write(const client::ClientResponse& response) const;
+  void Write(const nlohmann::json& answer) const;
 
  private:
   static std::string Reason(const client::ClientResponse& response);

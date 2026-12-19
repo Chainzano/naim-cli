@@ -1,8 +1,8 @@
 #include "naim/cli/node_doctor_command.h"
 
 #include <CLI/CLI.hpp>
-#include <iostream>
-#include <stdexcept>
+#include <string>
+#include <utility>
 
 #include "naim/install/platform/process_runner.h"
 
@@ -16,19 +16,21 @@ NodeDoctorCommand::NodeDoctorCommand(CLI::App& module)
 
 bool NodeDoctorCommand::Selected() const { return command_->parsed(); }
 
-void NodeDoctorCommand::Run(const GlobalOptions&) const {
+LocalResult NodeDoctorCommand::Run(const GlobalOptions&) const {
   const launcher::ProcessRunner programs;
-  const bool docker = programs.CommandExists("docker");
-  const auto show = [](const char* name, bool found) {
-    std::cout << name << "=" << (found ? "yes" : "no") << "\n";
-  };
-  show("docker", docker);
-  // Only for the installation as a service.
-  show("systemctl", programs.CommandExists("systemctl"));
-  show("systemd_analyze", programs.CommandExists("systemd-analyze"));
-  if (!docker) {
-    throw std::runtime_error("The roles compute and storage need Docker.");
+  LocalResult result;
+  // systemd is only for the installation as a service.
+  for (const auto& [name, program] : {std::pair{"docker", "docker"},
+                                      std::pair{"systemctl", "systemctl"},
+                                      std::pair{"systemd_analyze", "systemd-analyze"}}) {
+    const bool found = programs.CommandExists(program);
+    result.answer[name] = found;
+    result.text += std::string(name) + "=" + (found ? "yes" : "no") + "\n";
   }
+  if (!result.answer.at("docker").get<bool>()) {
+    result.failure = "The roles compute and storage need Docker.";
+  }
+  return result;
 }
 
 }  // namespace naim::cli

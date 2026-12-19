@@ -21,9 +21,11 @@ class NodeReleaseQueueCommand final : public LocalCommand {
   NodeReleaseQueueCommand& operator=(const NodeReleaseQueueCommand&) = delete;
 
   bool Selected() const override;
-  void Run(const GlobalOptions& options) const override;
+  LocalResult Run(const GlobalOptions& options) const override;
 
  private:
+  nlohmann::json Manifest() const;
+
   CLI::App* command_;
   std::string db_path_;
   std::string manifest_path_;

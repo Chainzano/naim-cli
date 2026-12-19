@@ -16,9 +16,13 @@ class NodeStateCommand final : public LocalCommand {
   NodeStateCommand& operator=(const NodeStateCommand&) = delete;
 
   bool Selected() const override;
-  void Run(const GlobalOptions& options) const override;
+  LocalResult Run(const GlobalOptions& options) const override;
 
  private:
+  // The result as data. The library writes the progress of "apply" and "adopt".
+  LocalResult Answer(const hostd::NaimNodeConfig& node) const;
+  // The result as text: most texts come from the library during the work.
+  LocalResult Show(const hostd::NaimNodeConfig& node) const;
   CLI::App* Add(CLI::App& parent, const std::string& name, const std::string& text);
   // A command that reads the database of the control node.
   CLI::App* AddWithDatabase(CLI::App& parent, const std::string& name, const std::string& text);

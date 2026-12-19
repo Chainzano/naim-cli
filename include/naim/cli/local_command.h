@@ -1,6 +1,7 @@
 #pragma once
 
 #include "naim/cli/global_options.h"
+#include "naim/cli/local_result.h"
 
 namespace naim::cli {
 
@@ -10,9 +11,9 @@ class LocalCommand {
   virtual ~LocalCommand() = default;
 
   virtual bool Selected() const = 0;
-  // Throws when the work failed. The services of the library write the result
-  // to the standard output.
-  virtual void Run(const GlobalOptions& options) const = 0;
+  // Throws ClientRequestError or InstallOptionsError if the command is wrong and
+  // nothing is changed, and another error when the work failed.
+  virtual LocalResult Run(const GlobalOptions& options) const = 0;
 };
 
 }  // namespace naim::cli

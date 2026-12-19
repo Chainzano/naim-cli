@@ -24,12 +24,18 @@ ExitCode AnswerWriter::Write(const client::ClientResponse& response) const {
   if (answer.is_discarded()) {
     // For example a file.
     out_ << response.body;
-  } else if (json_) {
+  } else {
+    Write(answer);
+  }
+  return ExitCode::kDone;
+}
+
+void AnswerWriter::Write(const json& answer) const {
+  if (json_) {
     out_ << answer.dump(2) << "\n";
   } else {
     TableWriter::Write(answer, out_);
   }
-  return ExitCode::kDone;
 }
 
 std::string AnswerWriter::Reason(const client::ClientResponse& response) {

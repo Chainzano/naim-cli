@@ -1,11 +1,11 @@
 #include "naim/cli/node_state_command.h"
 
 #include <CLI/CLI.hpp>
-#include <iostream>
 
 #include "naim/cli/permitted_values.h"
 #include "naim/core/node_program.h"
 #include "naim/host/app/hostd_composition_root.h"
+#include "naim/host/app/node_state_reader.h"
 #include "naim/host/cli/hostd_command_line.h"
 #include "naim/host/observation/hostd_observation_service.h"
 #include "naim/host/state_apply/hostd_assignment_service.h"
@@ -49,8 +49,31 @@ bool NodeStateCommand::Selected() const {
          adopt_->parsed() || runtime_status_->parsed();
 }
 
-void NodeStateCommand::Run(const GlobalOptions& options) const {
+LocalResult NodeStateCommand::Run(const GlobalOptions& options) const {
   const auto node = node_.Resolve(options);
+  return options.Json() ? Answer(node) : Show(node);
+}
+
+LocalResult NodeStateCommand::Answer(const hostd::NaimNodeConfig& node) const {
+  const hostd::NodeStateReader reader(node.node_name, node.state_root);
+  if (runtime_status_->parsed()) {
+    return {.answer = reader.Runtime()};
+  }
+  if (plan_->parsed()) {
+    return {.answer = reader.Plan(db_path_.value_or(node.db_path),
+                                  artifacts_root_.value_or(node.artifacts_root), node.storage_root,
+                                  node.runtime_root)};
+  }
+  if (compose_->parsed()) {
+    return {.answer = {{"node", node.node_name}, {"compose", Show(node).text}}};
+  }
+  if (!show_->parsed()) {
+    Show(node);
+  }
+  return {.answer = reader.Applied()};
+}
+
+LocalResult NodeStateCommand::Show(const hostd::NaimNodeConfig& node) const {
   const auto db_path = db_path_.value_or(node.db_path);
   const auto artifacts_root = artifacts_root_.value_or(node.artifacts_root);
   const hostd::HostdCompositionRoot services(NodeProgram::kNaimCli);
@@ -62,8 +85,9 @@ void NodeStateCommand::Run(const GlobalOptions& options) const {
     services.assignments().ShowStateOps(db_path, node.node_name, artifacts_root, node.storage_root,
                                         node.runtime_root, node.state_root);
   } else if (compose_->parsed()) {
-    std::cout << services.assignments().RenderStateCompose(db_path, node.node_name,
-                                                           node.storage_root, node.runtime_root);
+    return {.text = services.assignments().RenderStateCompose(db_path, node.node_name,
+                                                              node.storage_root,
+                                                              node.runtime_root)};
   } else if (apply_->parsed()) {
     services.assignments().ApplyStateOps(
         db_path, node.node_name, artifacts_root, node.storage_root, node.runtime_root,
@@ -73,6 +97,7 @@ void NodeStateCommand::Run(const GlobalOptions& options) const {
     services.assignments().AdoptStateOps(db_path, node.node_name, artifacts_root,
                                          node.storage_root, node.runtime_root, node.state_root);
   }
+  return {};
 }
 
 }  // namespace naim::cli

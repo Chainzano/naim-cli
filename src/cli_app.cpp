@@ -68,7 +68,7 @@ ExitCode CliApp::Execute(const int argc, const char* const* argv) {
   if (op.Show(options.Json(), out_)) {
     return ExitCode::kDone;
   }
-  if (const auto code = local.Run(options, error_)) {
+  if (const auto code = local.Run(options, out_, error_)) {
     return *code;
   }
   if (const auto code = session.Run(options, AnswerWriter(options.Json(), out_, error_))) {

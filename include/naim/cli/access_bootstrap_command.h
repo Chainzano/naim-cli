@@ -19,7 +19,7 @@ class AccessBootstrapCommand final : public LocalCommand {
   AccessBootstrapCommand& operator=(const AccessBootstrapCommand&) = delete;
 
   bool Selected() const override;
-  void Run(const GlobalOptions& options) const override;
+  LocalResult Run(const GlobalOptions& options) const override;
 
  private:
   CLI::App* command_;

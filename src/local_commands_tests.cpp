@@ -11,9 +11,14 @@
 #include <vector>
 
 #include "naim/cli/cli_app.h"
+#include "naim/host/app/hostd_desired_state_path_support.h"
+#include "naim/host/app/hostd_local_state_path_support.h"
+#include "naim/host/app/hostd_local_state_repository.h"
 #include "naim/install/install/launcher_install_service.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/demo_state.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/state_json.h"
 
 namespace {
 
@@ -68,6 +73,71 @@ class Computer final {
   std::string error;
 };
 
+// The answer of a command with --output json.
+nlohmann::json Answer(Computer& computer, std::vector<std::string> arguments) {
+  arguments.insert(arguments.begin(), {"--output", "json"});
+  const int code = computer.Run(arguments);
+  Expect(code == 0, arguments.back() + " fails: " + computer.error);
+  return nlohmann::json::parse(computer.out);
+}
+
+void TestJsonAnswers() {
+  Computer computer;
+  const auto path = [&](const char* name) { return (computer.folder / name).string(); };
+  Expect(Answer(computer, {"db", "init", "--db", computer.db}) ==
+             nlohmann::json({{"db", computer.db}}),
+         "wrong answer of db init");
+  const auto key = computer.Write("node.pub", naim::GenerateSigningKeypair().public_key_base64);
+  Expect(Answer(computer,
+                {"node", "connect", "n1", "--public-key", key, "--db", computer.db}) ==
+             nlohmann::json({{"node", "n1"}, {"registration_state", "registered"}}),
+         "wrong answer of node connect");
+  const auto issued = Answer(computer, {"access", "key", "issue", "--db", computer.db, "--name",
+                                        "a", "--scopes", "controller:read", "--expires-in-sec",
+                                        "60"});
+  Expect(issued.contains("secret") && computer.out.contains("\n  \"id\""),
+         "wrong answer of access key issue");
+
+  const std::vector<std::string> node{"--node", "n1", "--state-root", path("state")};
+  const auto with_node = [&](std::vector<std::string> arguments) {
+    arguments.insert(arguments.end(), node.begin(), node.end());
+    return arguments;
+  };
+  const auto state = Answer(computer, with_node({"node", "state", "show"}));
+  Expect(state.at("node") == "n1" && state.at("state").is_null() &&
+             state.at("applied_generation").is_null(),
+         "wrong answer of node state show: " + state.dump());
+  Expect(Answer(computer, with_node({"node", "runtime", "status"})).at("runtime_status").is_null(),
+         "wrong answer of node runtime status");
+  auto plan = with_node({"--output", "json", "node", "state", "plan", "--db", computer.db});
+  Expect(computer.Run(plan) == 1 && computer.out.empty() &&
+             computer.error.contains("no desired state"),
+         "a plan without a wanted state: " + computer.out);
+
+  naim::ControllerStore store(computer.db);
+  store.ReplaceDesiredState(naim::BuildDemoState(), 1);
+  const auto work = Answer(computer, {"node", "state", "plan", "--db", computer.db, "--node",
+                                      "node-a", "--state-root", path("state"), "--artifacts-root",
+                                      path("artifacts")});
+  Expect(work.at("node") == "node-a" && work.at("desired_generation") == 1 &&
+             work.at("applied_generation").is_null() && !work.at("operations").empty() &&
+             work.at("operations").front().contains("kind"),
+         "wrong answer of node state plan: " + work.dump());
+  // An adoption compares the files of the plane, and this computer has none.
+  Expect(computer.Run({"--output", "json", "node", "state", "adopt", "--db", computer.db, "--node",
+                       "node-a", "--state-root", path("state"), "--artifacts-root",
+                       path("artifacts")}) == 1 &&
+             computer.out.empty() && computer.error.contains("adoption"),
+         "an adoption without the files of the plane: " + computer.out);
+
+  const auto connector =
+      Answer(computer, {"node", "install", "--role", "connector", "--config", path("node.toml"),
+                        "--state-root", path("state"), "--log-root", path("log"),
+                        "--systemd-dir", path("units"), "--skip-systemctl"});
+  Expect(connector.at("service") == "naim-server-connector.service" && !connector.contains("node"),
+         "wrong answer of node install: " + connector.dump());
+}
+
 void TestFirstAdministrator() {
   Computer computer;
   const auto key = computer.Write(
@@ -80,7 +150,7 @@ void TestFirstAdministrator() {
 
   const auto private_key = computer.Write("id", "-----BEGIN OPENSSH PRIVATE KEY-----\n");
   Expect(computer.Run({"access", "bootstrap", "anna", "--ssh-key", private_key, "--db",
-                       computer.db}) == 1,
+                       computer.db}) == 2,
          "a private key is accepted");
   Expect(naim::ControllerStore(computer.db).LoadUserCount() == 0,
          "a wrong key leaves a user without a key");
@@ -119,8 +189,13 @@ void TestAccessKey() {
     Expect(run("issue", {"--scopes", "controller:read", "--expires-in-sec", lifetime}) == 2,
            std::string("a key with the life ") + lifetime);
   }
-  Expect(run("issue", {"--scopes", "root:all", "--expires-in-sec", "600"}) == 1,
-         "an unknown scope is accepted");
+  for (const char* scopes : {"root:all", "", ",controller:read"}) {
+    Expect(run("issue", {"--scopes", scopes, "--expires-in-sec", "600"}) == 2,
+           "wrong scopes are accepted: " + std::string(scopes));
+  }
+  Expect(computer.Run({"access", "key", "issue", "--db", computer.db, "--name", "key-1",
+                       "--scopes", "controller:read", "--expires-in-sec", "600"}) == 2,
+         "a wrong name is accepted");
 
   Expect(run("issue", good) == 0, "no key: " + computer.error);
   const auto issued = nlohmann::json::parse(computer.out);
@@ -162,6 +237,12 @@ void TestNodeReleaseQueue() {
   Expect(queue(R"({"naim-cli": "naim-cli:1"})") == 0 &&
              nlohmann::json::parse(computer.out).at("cli_image") == "naim-cli:1",
          "the release is not queued: " + computer.error);
+  const auto text = computer.Write("manifest.txt", "tag: r1");
+  for (const auto& wrong : {text, computer.db + ".no", std::string()}) {
+    Expect(computer.Run({"nodes", "release", "queue", "--db", computer.db, "--manifest", wrong}) ==
+               2,
+           "a manifest that is not JSON is accepted: " + wrong);
+  }
   std::istringstream manifest(R"({"tag": "r2", "images": {"naim-cli": "naim-cli:2"}})");
   auto* before = std::cin.rdbuf(manifest.rdbuf());
   const int code =
@@ -189,10 +270,59 @@ void TestNodeConnect() {
          "wrong record of the node");
 }
 
+// The state on the disk has the tokens of the plane, and the answer does not.
+void TestNodeStateHasNoToken() {
+  Computer computer;
+  auto state = naim::BuildDemoState();
+  state.instances.at(0).environment = {{"NAIM_PLANE_RUNTIME_TOKEN", "secret-1"},
+                                       {"NAIM_SKILL_RUNNER_TOKEN", "secret-2"},
+                                       {"PUBLIC", "shown"}};
+  const naim::hostd::HostdLocalStatePathSupport paths;
+  const naim::hostd::HostdLocalStateRepository repository(paths);
+  const auto& node = state.instances.at(0).node_name;
+  const auto folder = computer.folder.string();
+  repository.SaveLocalAppliedState(folder, node, state);
+  const auto applied = repository.LoadLocalAppliedState(folder, node);
+  Expect(applied && applied->instances.at(0).environment.contains("NAIM_PLANE_RUNTIME_TOKEN"),
+         "the applied state has no token");
+  Expect(computer.Run({"--output", "json", "node", "state", "show", "--node", node, "--state-root",
+                       folder}) == 0 &&
+             computer.out.contains("shown") && !computer.out.contains("secret-"),
+         "the answer has a token of the plane, or no state: " + computer.error);
+}
+
+// Only the state on the disk has the tokens of the plane. This is no work.
+void TestPlanOfUnchangedPlane() {
+  Computer computer;
+  const auto state = naim::BuildDemoState();
+  const auto node = state.instances.at(0).node_name;
+  const auto folder = computer.folder.string();
+  naim::ControllerStore store(computer.db);
+  store.Initialize();
+  store.ReplaceDesiredState(state, 1);
+  const std::vector<std::string> plan{
+      "node", "state",          "plan",     "--db",         computer.db, "--node",
+      node,   "--storage-root", "/storage", "--state-root", folder,      "--artifacts-root",
+      folder};
+  const naim::hostd::HostdLocalStatePathSupport paths;
+  const naim::hostd::HostdLocalStateRepository repository(paths);
+  auto applied = naim::SliceDesiredStateForNode(
+      naim::hostd::HostdDesiredStatePathSupport().RebaseStateForRuntimeRoot(
+          *store.LoadDesiredState(), "/storage", std::nullopt),
+      node);
+  applied.instances.at(0).environment["NAIM_PLANE_RUNTIME_TOKEN"] = "secret-1";
+  repository.SaveLocalAppliedState(folder, node, applied, applied.plane_name);
+  const auto work = Answer(computer, plan);
+  Expect(work.at("operations").empty(), "an unchanged plane has work: " + work.dump());
+  Expect(computer.Run(plan) == 0 && computer.out.contains("host-plans") &&
+             !computer.out.contains("- ["),
+         "the text shows work for an unchanged plane: " + computer.out);
+}
+
 void TestNodeState() {
   Computer computer;
   const auto state = computer.folder.string();
-  Expect(computer.Run({"node", "state", "show", "--state-root", state}) == 1 &&
+  Expect(computer.Run({"node", "state", "show", "--state-root", state}) == 2 &&
              computer.error.contains("--node"),
          "a node without a name: " + computer.error);
   Expect(computer.Run({"node", "state", "show", "--node", "n1", "--state-root", state}) == 0,
@@ -204,7 +334,7 @@ void TestNodeState() {
          "the configuration file is not used: " + computer.out + computer.error);
   Expect(computer.Run({"node", "restore", "--node", "n1"}) == 2, "a restoration without a phase");
   const auto empty = computer.Write("onboarding.key", "");
-  Expect(computer.Run({"node", "run", "--node", "n1", "--onboarding-key-file", empty}) == 1 &&
+  Expect(computer.Run({"node", "run", "--node", "n1", "--onboarding-key-file", empty}) == 2 &&
              computer.error.contains("has no key"),
          "an empty key is accepted: " + computer.error);
 }
@@ -227,10 +357,16 @@ void TestNodeInstall() {
     arguments.insert(arguments.end(), files.begin(), files.end());
     return computer.Run(arguments);
   };
-  Expect(install({"--role", "compute"}) == 1 && computer.error.contains("--controller") &&
+  Expect(install({"--role", "compute"}) == 2 && computer.error.contains("--controller") &&
              !std::filesystem::exists(path("units")),
          "a node without a control node: " + computer.error);
   Expect(install({"--role", "worker"}) == 2, "an unknown role is accepted");
+  for (const auto& key : {std::string(), path("no.key"), computer.Write("empty.key", "\n")}) {
+    Expect(install({"--controller", "http://127.0.0.1:1", "--role", "compute", "--node", "n1",
+                    "--onboarding-key-file", key}) == 2 &&
+               !std::filesystem::exists(path("units")),
+           "a file without a key is accepted: " + key);
+  }
 
   Expect(install({"--role", "control,compute,connector", "--node", "n1", "--internal-listen-host",
                   "127.0.0.1", "--compose-mode", "skip", "--connector-port", "18399",
@@ -244,16 +380,17 @@ void TestNodeInstall() {
                            "managed_disk_trim_interval_sec = 88"}) {
     Expect(config.contains(line), "the configuration has not " + std::string(line));
   }
-  Expect(install({"--role", "control,compute,connector", "--mcp-allowed-hosts", "a\"\nUser=b"}) == 1 &&
+  Expect(install({"--role", "control,compute,connector", "--mcp-allowed-hosts",
+                  "a\"\nUser=b"}) == 2 &&
              computer.error.contains("--mcp-allowed-hosts"),
          "a list of hosts changes the service: " + computer.error);
-  Expect(install({"--role", "connector"}) == 1 && computer.error.contains("role control") &&
+  Expect(install({"--role", "connector"}) == 2 && computer.error.contains("role control") &&
              Read(path("config.toml")) == config,
          "an installation removes the role control: " + computer.error);
-  Expect(install({"--role", "control,storage,connector"}) == 1 &&
+  Expect(install({"--role", "control,storage,connector"}) == 2 &&
              computer.error.contains("role compute") && Read(path("config.toml")) == config,
          "an installation removes the role compute: " + computer.error);
-  Expect(install({"--role", "control,compute,connector", "--transport", "in"}) == 1 &&
+  Expect(install({"--role", "control,compute,connector", "--transport", "in"}) == 2 &&
              computer.error.contains("--transport"),
          "an option without effect is accepted: " + computer.error);
   const auto unit = [&](const char* name) { return Read(computer.folder / "units" / name); };
@@ -275,9 +412,9 @@ void TestNodeInstall() {
   Expect(computer.Run({"node", "state", "show", "--config", path("config.toml")}) == 0 &&
              computer.out.contains("n1"),
          "the node cannot read its configuration: " + computer.error);
-  Expect(computer.Run({"node", "run", "--role", "control", "--config", path("missing")}) == 1,
+  Expect(computer.Run({"node", "run", "--role", "control", "--config", path("missing")}) == 2,
          "a server without a configuration");
-  Expect(computer.Run({"node", "run", "--node", "n1"}) == 1 &&
+  Expect(computer.Run({"node", "run", "--node", "n1"}) == 2 &&
              computer.error.contains("address of the control node"),
          "an agent without a control node: " + computer.error);
 }
@@ -291,7 +428,7 @@ void TestConnectorInstall() {
                          path("state"), "--log-root", path("log"), "--systemd-dir", path("units"),
                          "--skip-systemctl"});
   };
-  Expect(install(path("node.conf")) == 1 && computer.error.contains(".toml"),
+  Expect(install(path("node.conf")) == 2 && computer.error.contains(".toml"),
          "a configuration file that the node cannot read: " + computer.error);
   Expect(install(path("node.toml")) == 0, "no installation: " + computer.error);
   const auto config = Read(path("node.toml"));
@@ -303,9 +440,8 @@ void TestConnectorInstall() {
   const naim::launcher::InstallLayoutResolver layout;
   const naim::launcher::ProcessRunner programs;
   naim::launcher::LauncherInstallService(layout, programs)
-      .ServiceCommand("uninstall", "connector",
-                      naim::launcher::LauncherCommandLine(
-                          {"--systemd-dir", path("units"), "--skip-systemctl"}));
+      .ControlServices("uninstall", "connector",
+                       {.systemd_dir = path("units"), .skip_systemctl = true});
   Expect(std::filesystem::exists(restoration) &&
              !std::filesystem::exists(computer.folder / "units" / "naim-server-connector.service"),
          "the removal of the connector removes the service of another role");
@@ -314,11 +450,14 @@ void TestConnectorInstall() {
 }  // namespace
 
 int local_commands_tests() {
+  TestJsonAnswers();
   TestFirstAdministrator();
   TestAccessKey();
   TestNodeReleaseQueue();
   TestNodeConnect();
   TestNodeState();
+  TestNodeStateHasNoToken();
+  TestPlanOfUnchangedPlane();
   TestNodeInstall();
   TestConnectorInstall();
   return 0;
