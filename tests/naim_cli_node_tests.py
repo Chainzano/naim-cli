@@ -90,6 +90,10 @@ with tempfile.TemporaryDirectory(prefix="naim-cli-node-") as folder:
         wait_for(lambda: query("SELECT 1 FROM host_observations WHERE node_name = 'n1'"),
                  "report of the node")
 
+        # The role of the installation goes with the report.
+        wait_for(lambda: query("SELECT 1 FROM registered_hosts WHERE capabilities_json "
+                               "LIKE '%\"declared_roles\":[\"compute\"]%'"), "roles of the node")
+
         second = subprocess.run(command(), env=environment, capture_output=True, text=True,
                                 timeout=20)
         assert second.returncode == 1 and "another agent" in second.stderr, second

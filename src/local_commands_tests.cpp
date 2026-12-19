@@ -167,7 +167,7 @@ void TestNodeInstall() {
              0,
          "no installation: " + computer.error);
   const auto config = Read(path("config.toml"));
-  for (const auto* line : {"compose_mode = \"skip\"", "listen_port = 18399",
+  for (const auto* line : {"compose_mode = \"skip\"", "listen_port = 18399", "roles = \"compute\"",
                            "inventory_scan_interval_sec = 77",
                            "managed_disk_trim_interval_sec = 88"}) {
     Expect(config.contains(line), "the configuration has not " + std::string(line));
@@ -175,6 +175,9 @@ void TestNodeInstall() {
   Expect(install({"--role", "connector"}) == 1 && computer.error.contains("role control") &&
              Read(path("config.toml")) == config,
          "an installation removes the role control: " + computer.error);
+  Expect(install({"--role", "control,storage,connector"}) == 1 &&
+             computer.error.contains("role compute") && Read(path("config.toml")) == config,
+         "an installation removes the role compute: " + computer.error);
   Expect(install({"--role", "control,compute,connector", "--transport", "in"}) == 1 &&
              computer.error.contains("--transport"),
          "an option without effect is accepted: " + computer.error);
