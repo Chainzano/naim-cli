@@ -3,7 +3,8 @@
 #include <CLI/CLI.hpp>
 #include <filesystem>
 #include <fstream>
-#include <stdexcept>
+
+#include "naim/client/client_request_error.h"
 
 namespace naim::cli {
 
@@ -29,7 +30,7 @@ hostd::NaimNodeConfig NodeSettings::Resolve(const GlobalOptions& options) const 
   auto config = hostd::NodeConfigLoader().Load(config_, self.c_str());
   config.node_name = node_.value_or(config.node_name);
   if (config.node_name.empty()) {
-    throw std::runtime_error("The node has no name. Use --node or --config.");
+    throw client::ClientRequestError("The node has no name. Use --node or --config.");
   }
   config.controller_url = options.controller.value_or(config.controller_url);
   config.storage_root = storage_root_.value_or(config.storage_root);
@@ -48,7 +49,7 @@ hostd::NaimNodeConfig NodeSettings::Resolve(const GlobalOptions& options) const 
     std::ifstream file(*config.onboarding_key_file);
     std::string key;
     if (!(file >> key)) {
-      throw std::runtime_error("The file " + *config.onboarding_key_file + " has no key.");
+      throw client::ClientRequestError("The file " + *config.onboarding_key_file + " has no key.");
     }
     config.onboarding_key = key;
   }
@@ -57,7 +58,7 @@ hostd::NaimNodeConfig NodeSettings::Resolve(const GlobalOptions& options) const 
 
 launcher::GeneratedConfig NodeSettings::InstalledConfig() const {
   if (!config_ || !std::filesystem::exists(*config_)) {
-    throw std::runtime_error("This role needs the configuration file of the node: --config.");
+    throw client::ClientRequestError("This role needs the configuration file of the node: --config.");
   }
   const launcher::InstallLayoutResolver layout;
   return launcher::GeneratedConfigLoader(layout).Load(*config_);

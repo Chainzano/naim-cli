@@ -1,6 +1,8 @@
 #include "naim/cli/node_restore_command.h"
 
 #include <CLI/CLI.hpp>
+#include <string>
+#include <vector>
 
 #include "naim/cli/permitted_values.h"
 #include "naim/core/node_program.h"
@@ -25,14 +27,24 @@ NodeRestoreCommand::NodeRestoreCommand(CLI::App& module)
 
 bool NodeRestoreCommand::Selected() const { return command_->parsed(); }
 
-void NodeRestoreCommand::Run(const GlobalOptions& options) const {
+LocalResult NodeRestoreCommand::Run(const GlobalOptions& options) const {
   const auto node = node_.Resolve(options);
-  hostd::HostdCompositionRoot(NodeProgram::kNaimCli).observations().RestoreLocalHostState(
+  const hostd::HostdCompositionRoot services(NodeProgram::kNaimCli);
+  LocalResult result{.answer = services.observations().RestoreHostState(
       std::nullopt,
       node.controller_url.empty() ? std::nullopt : std::optional(node.controller_url),
       node.host_private_key, node.controller_fingerprint, node.onboarding_key,
       node.onboarding_key_file, node.node_name, node.storage_root, node.runtime_root,
-      node.state_root, *hostd::HostdHostStateRestoreSupport::ParsePhase(phase_));
+      node.state_root, *hostd::HostdHostStateRestoreSupport::ParsePhase(phase_))};
+  result.text = result.answer.dump() + "\n";
+  const auto failures = result.answer.value("failures", std::vector<std::string>());
+  if (!failures.empty()) {
+    result.failure = "The program could not restore one or more parts of the node:";
+    for (const auto& failure : failures) {
+      *result.failure += "\n" + failure;
+    }
+  }
+  return result;
 }
 
 }  // namespace naim::cli

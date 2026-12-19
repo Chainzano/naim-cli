@@ -2,9 +2,9 @@
 
 #include <CLI/CLI.hpp>
 #include <fstream>
-#include <iostream>
-#include <stdexcept>
+#include <string>
 
+#include "naim/client/client_request_error.h"
 #include "naim/control/auth/first_administrator.h"
 #include "naim/state/sqlite_store.h"
 
@@ -24,18 +24,22 @@ AccessBootstrapCommand::AccessBootstrapCommand(CLI::App& module)
 
 bool AccessBootstrapCommand::Selected() const { return command_->parsed(); }
 
-void AccessBootstrapCommand::Run(const GlobalOptions&) const {
+LocalResult AccessBootstrapCommand::Run(const GlobalOptions&) const {
   std::ifstream file(ssh_key_);
   std::string key;
   std::getline(file, key);
   if (key.empty() || key.starts_with("-----BEGIN")) {
-    throw std::runtime_error("The file " + ssh_key_ + " has no public SSH key.");
+    throw client::ClientRequestError("The file " + ssh_key_ + " has no public SSH key.");
   }
   ControllerStore store(db_path_);
   store.Initialize();
   const auto fingerprint = controller::FirstAdministrator(store).Create(username_, key);
-  std::cout << "administrator=" << username_ << "\nssh_key=" << fingerprint
-            << "\nnext_step=naim-cli login " << username_ << "\n";
+  const auto next_step = "naim-cli login " + username_;
+  return {.answer = {{"administrator", username_},
+                     {"ssh_key", fingerprint},
+                     {"next_step", next_step}},
+          .text = "administrator=" + username_ + "\nssh_key=" + fingerprint +
+                  "\nnext_step=" + next_step + "\n"};
 }
 
 }  // namespace naim::cli

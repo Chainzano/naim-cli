@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "naim/api/server/control_node.h"
+#include "naim/core/stop_signal.h"
 
 namespace naim::cli {
 
@@ -36,7 +37,8 @@ void ControlServer::Run(controller::ControlNodeOptions options, const std::strin
   } else {
     unsetenv("NAIM_SKILLS_FACTORY_UPSTREAM");
   }
-  if (controller::ControlNode(std::move(options)).Serve() != 0) {
+  const StopSignal stop(controller::ControlNode::kStopLimit);
+  if (controller::ControlNode(std::move(options)).Serve(stop.Token()) != 0) {
     throw std::runtime_error("The server stopped with an error.");
   }
 }

@@ -1,14 +1,15 @@
 #pragma once
 
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "naim/cli/local_command.h"
+#include "naim/install/config/node_install_options.h"
 
 namespace CLI {
 class App;
+class Option;
 }
 
 namespace naim::cli {
@@ -22,28 +23,37 @@ class NodeInstallCommand final : public LocalCommand {
   NodeInstallCommand& operator=(const NodeInstallCommand&) = delete;
 
   bool Selected() const override;
-  void Run(const GlobalOptions& options) const override;
+  LocalResult Run(const GlobalOptions& options) const override;
 
  private:
   // The roles that an option is for.
-  enum class Use { kAll, kControl, kAgent, kRemoteAgent, kConnector };
-  // An option of the installation service of the library.
-  struct Setting {
-    std::string name;
+  enum class Use { kControl, kAgent, kRemoteAgent, kConnector };
+  struct RoleOption {
+    const CLI::Option* option;
     Use use;
-    std::optional<std::string> value;
   };
 
+  template <typename Value>
+  CLI::Option* AddOption(Use use, const std::string& name, Value& value, const std::string& text);
   bool Has(const std::string& role) const;
   bool HasAgent() const { return Has("compute") || Has("storage"); }
   bool Uses(Use use) const;
-  // One configuration file has all roles of the computer, and the installation
-  // writes it again. Throws if a role of the file would go away.
-  void CheckInstalledRoles(const std::filesystem::path& config) const;
+  launcher::NodeInstallOptions InstallOptions(const GlobalOptions& options) const;
+  launcher::InstallLayout Layout() const;
 
   CLI::App* command_;
+  std::vector<RoleOption> role_options_;
   std::vector<std::string> roles_;
-  std::vector<Setting> settings_;
+  std::optional<std::string> node_name_;
+  launcher::ControlRoleOptions control_;
+  launcher::AgentRoleOptions agent_;
+  launcher::ControlNodeConnection connection_;
+  std::string onboarding_key_file_;
+  launcher::ConnectorRoleOptions connector_;
+  std::optional<std::string> config_;
+  std::optional<std::string> state_root_;
+  std::optional<std::string> log_root_;
+  std::optional<std::string> systemd_dir_;
   bool skip_systemctl_ = false;
 };
 

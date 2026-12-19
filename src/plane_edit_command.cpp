@@ -10,13 +10,13 @@
 #include <string_view>
 
 #include "naim/cli/child_process.h"
-#include "naim/cli/merge_patch.h"
 #include "naim/cli/terminal_text.h"
+#include "naim/client/client_refused_error.h"
 #include "naim/client/client_request_error.h"
-#include "naim/client/client_transport_error.h"
 
 namespace naim::cli {
 
+using client::ClientRefusedError;
 using client::ClientRequestError;
 using nlohmann::json;
 
@@ -37,27 +37,24 @@ PlaneEditCommand::PlaneEditCommand(CLI::App& module)
 bool PlaneEditCommand::Selected() const { return command_->parsed(); }
 
 ExitCode PlaneEditCommand::Run(const CommandContext& context) const {
-  const auto stored =
-      context.client.Call({.operation = "planes.get", .arguments = {{"id", plane_}}});
-  if (!stored.Succeeded()) {
-    return context.answer.Write(stored);
+  const client::PlaneEditor editor(context.client);
+  client::PlaneState state;
+  try {
+    state = editor.Load(plane_);
+  } catch (const ClientRefusedError& refusal) {
+    return context.answer.Write(refusal.Response());
   }
-  const auto state = stored.Json().value("desired_state_v2", json());
-  const auto generation = stored.Json().value("desired_generation", json());
-  if (!state.is_object() || !generation.is_number_integer()) {
-    throw client::ClientTransportError("The controller gave no desired state of the plane.");
-  }
-  const auto file = file_ ? *file_ : MakeDraft(state);
+  const auto file = file_ ? *file_ : MakeDraft(state.desired_state);
   auto code = ExitCode::kDone;
   try {
     if (!file_) {
       OpenEditor(file);
     }
-    const auto patch = Patch(state, Read(file));
+    const auto patch = client::PlaneEditor::Patch(state, Read(file));
     if (patch.empty()) {
       context.error << "There is no change.\n";
     } else {
-      code = Save(context, generation.get<int>(), state, patch);
+      code = Save(context, editor, state, patch);
     }
   } catch (const std::exception&) {
     context.error << "Your text is in " << file << ".\n";
@@ -112,75 +109,43 @@ json PlaneEditCommand::Read(const std::string& file) {
   return state;
 }
 
-json PlaneEditCommand::Patch(const json& state, const json& changed) {
-  auto patch = MergePatch::Build(state, changed);
-  auto result = state;
-  result.merge_patch(patch);
-  if (result != changed) {
-    throw ClientRequestError("A field cannot change to null. Remove the field.");
+void PlaneEditCommand::Show(const CommandContext& context, const client::PlaneCheck& check) {
+  for (const auto& error : check.errors) {
+    context.error << "error: " << TerminalText::Line(error) << "\n";
   }
-  return patch;
+  for (const auto& warning : check.warnings) {
+    context.error << "warning: " << TerminalText::Line(warning) << "\n";
+  }
 }
 
-bool PlaneEditCommand::Accepted(const CommandContext& context, const json& check) const {
-  for (const auto& error : check.value("errors", json::array())) {
-    context.error << "error: "
-                  << TerminalText::Line(error.is_string() ? error.get<std::string>()
-                                                          : error.dump())
-                  << "\n";
+ExitCode PlaneEditCommand::Save(const CommandContext& context, const client::PlaneEditor& editor,
+                                const client::PlaneState& state, const json& patch) const {
+  try {
+    const auto check = editor.Check(state, patch);
+    Show(context, check);
+    if (!check.Permits(detach_data_)) {
+      if (check.valid) {
+        context.error << "Nothing is saved. To save the change, use --detach-data.\n";
+      }
+      return ExitCode::kRefused;
+    }
+    const auto result = editor.Save(state, patch);
+    if (!result.saved) {
+      context.error << "error: The plane changed while you edited it. Nothing is saved.\n";
+      return ExitCode::kRefused;
+    }
+    if (result.restart_required && restart_) {
+      context.error << "The change is saved.\n";
+      return context.answer.Write(editor.Restart(plane_));
+    }
+    if (result.restart_required) {
+      context.error << "The change applies after a restart: naim-cli planes restart " << plane_
+                    << "\n";
+    }
+    return context.answer.Write(result.answer);
+  } catch (const ClientRefusedError& refusal) {
+    return context.answer.Write(refusal.Response());
   }
-  bool detaches_data = false;
-  for (const auto& warning : check.value("warnings", json::array())) {
-    detaches_data = detaches_data || warning.value("detaches_data", false);
-    context.error << "warning: " << TerminalText::Line(warning.value("message", "")) << "\n";
-  }
-  if (!check.value("valid", false)) {
-    return false;
-  }
-  if (detaches_data && !detach_data_) {
-    context.error << "Nothing is saved. To save the change, use --detach-data.\n";
-    return false;
-  }
-  return true;
-}
-
-ExitCode PlaneEditCommand::Save(const CommandContext& context, int generation,
-                                const json& state, const json& patch) const {
-  const auto check = context.client.Call(
-      {.operation = "planes.validate", .body = json{{"plane_name", plane_}, {"patch", patch}}});
-  if (!check.Succeeded()) {
-    return context.answer.Write(check);
-  }
-  if (!Accepted(context, check.Json())) {
-    return ExitCode::kRefused;
-  }
-  // A patch replaces a complete list, so it can remove the change of another
-  // user. A change of only the selected Skills keeps the generation.
-  const auto current =
-      context.client.Call({.operation = "planes.get", .arguments = {{"id", plane_}}});
-  if (!current.Succeeded()) {
-    return context.answer.Write(current);
-  }
-  if (current.Json().value("desired_state_v2", json()) != state) {
-    context.error << "error: The plane changed while you edited it. Nothing is saved.\n";
-    return ExitCode::kRefused;
-  }
-  const auto saved =
-      context.client.Call({.operation = "planes.update",
-                           .arguments = {{"id", plane_}},
-                           .body = json{{"patch", patch}, {"expected_generation", generation}}});
-  const bool needs_restart =
-      saved.Succeeded() && saved.Json().value("restart_required", false);
-  if (needs_restart && restart_) {
-    context.error << "The change is saved.\n";
-    return context.answer.Write(
-        context.client.Call({.operation = "planes.restart", .arguments = {{"id", plane_}}}));
-  }
-  if (needs_restart) {
-    context.error << "The change applies after a restart: naim-cli planes restart " << plane_
-                  << "\n";
-  }
-  return context.answer.Write(saved);
 }
 
 }  // namespace naim::cli

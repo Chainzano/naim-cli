@@ -25,8 +25,9 @@ ServeCommand::ServeCommand(CLI::App& app)
 
 bool ServeCommand::Selected() const { return command_->parsed(); }
 
-void ServeCommand::Run(const GlobalOptions&) const {
+LocalResult ServeCommand::Run(const GlobalOptions&) const {
   ControlServer::Run(node_, "");
+  return {};
 }
 
 }  // namespace naim::cli

@@ -1,8 +1,6 @@
 #include "naim/cli/node_disks_trim_command.h"
 
 #include <CLI/CLI.hpp>
-#include <iostream>
-#include <stdexcept>
 
 #include "naim/core/node_program.h"
 #include "naim/host/app/hostd_composition_root.h"
@@ -20,14 +18,16 @@ NodeDisksTrimCommand::NodeDisksTrimCommand(CLI::App& module)
 
 bool NodeDisksTrimCommand::Selected() const { return command_->parsed(); }
 
-void NodeDisksTrimCommand::Run(const GlobalOptions& options) const {
-  const auto result =
-      hostd::HostdCompositionRoot(NodeProgram::kNaimCli).assignments().TrimManagedDisks(
-          node_.Resolve(options).runtime_root);
-  std::cout << result.dump() << "\n";
-  if (result.value("failed", 0U) > 0U) {
-    throw std::runtime_error("The program could not trim one or more disks.");
+LocalResult NodeDisksTrimCommand::Run(const GlobalOptions& options) const {
+  LocalResult result{
+      .answer = hostd::HostdCompositionRoot(NodeProgram::kNaimCli)
+                    .assignments()
+                    .TrimManagedDisks(node_.Resolve(options).runtime_root)};
+  result.text = result.answer.dump() + "\n";
+  if (result.answer.value("failed", 0U) > 0U) {
+    result.failure = "The program could not trim one or more disks.";
   }
+  return result;
 }
 
 }  // namespace naim::cli

@@ -17,7 +17,7 @@ class NodeConnectCommand final : public LocalCommand {
   NodeConnectCommand& operator=(const NodeConnectCommand&) = delete;
 
   bool Selected() const override;
-  void Run(const GlobalOptions& options) const override;
+  LocalResult Run(const GlobalOptions& options) const override;
 
  private:
   CLI::App* command_;
