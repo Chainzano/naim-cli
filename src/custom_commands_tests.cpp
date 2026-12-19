@@ -194,18 +194,31 @@ void TestPlaneEdit() {
     controller.On("POST /api/v1/plane-editor/validation",
                   {{"valid", true},
                    {"errors", json::array()},
-                   {"warnings", {{{"message", "Data goes."}, {"removes_data", true}}}}});
+                   {"warnings", {{{"message", "Data stays."}, {"detaches_data", true}}}}});
     result = controller.Run({"planes", "edit", "a"});
-    Expect(result.code == 1 && result.error.contains("warning: Data goes.") &&
-               result.error.contains("--remove-data") && !controller.BodyOf(update),
-           "the stored data goes away without a question: " + result.error);
-    result = controller.Run({"planes", "edit", "a", "--remove-data"});
-    Expect(result.code == 0 && result.error.contains("warning: Data goes.") &&
+    Expect(result.code == 1 && result.error.contains("warning: Data stays.") &&
+               result.error.contains("--detach-data") && !controller.BodyOf(update),
+           "the plane loses its data without a question: " + result.error);
+    result = controller.Run({"planes", "edit", "a", "--detach-data"});
+    Expect(result.code == 0 && result.error.contains("warning: Data stays.") &&
                controller.BodyOf(update),
            "the flag does not save the change: " + result.error);
 
+    // A change of the selected Skills keeps the generation.
+    controller.answers["GET /api/v1/planes/a"] = [=, read = 0](const json&) mutable {
+      auto answer = json{{"desired_state_v2", state}, {"desired_generation", 7}};
+      answer["desired_state_v2"]["features"]["two"] = 2 + read++;
+      return std::pair(200, answer.dump());
+    };
+    result = controller.Run({"planes", "edit", "a", "--detach-data"});
+    Expect(result.code == 1 && result.error.contains("changed while") &&
+               !controller.BodyOf(update),
+           "an edit overwrites the change of another user");
+    controller.On("GET /api/v1/planes/a",
+                  {{"desired_state_v2", state}, {"desired_generation", 7}});
+
     controller.On(update, {{"message", "conflict"}}, 409);
-    result = controller.Run({"planes", "edit", "a", "--remove-data"});
+    result = controller.Run({"planes", "edit", "a", "--detach-data"});
     Expect(result.code == 1 && result.error.contains("conflict") &&
                result.error.contains("Your text is in"),
            "a refused change loses the text");

@@ -29,8 +29,8 @@ PlaneEditCommand::PlaneEditCommand(CLI::App& module)
                        "Take the changed desired state from this file, without an editor");
   command_->add_flag("--restart", restart_,
                      "Restart the plane if this is necessary to apply the change");
-  command_->add_flag("--remove-data", remove_data_,
-                     "Save a change that removes stored data, for example of Skills");
+  command_->add_flag("--detach-data", detach_data_,
+                     "Save a change after which a service does not use its stored data");
   command_->footer("Operations: planes.get, planes.validate, planes.update, planes.restart");
 }
 
@@ -57,7 +57,7 @@ ExitCode PlaneEditCommand::Run(const CommandContext& context) const {
     if (patch.empty()) {
       context.error << "There is no change.\n";
     } else {
-      code = Save(context, generation.get<int>(), patch);
+      code = Save(context, generation.get<int>(), state, patch);
     }
   } catch (const std::exception&) {
     context.error << "Your text is in " << file << ".\n";
@@ -129,23 +129,23 @@ bool PlaneEditCommand::Accepted(const CommandContext& context, const json& check
                                                           : error.dump())
                   << "\n";
   }
-  bool removes_data = false;
+  bool detaches_data = false;
   for (const auto& warning : check.value("warnings", json::array())) {
-    removes_data = removes_data || warning.value("removes_data", false);
+    detaches_data = detaches_data || warning.value("detaches_data", false);
     context.error << "warning: " << TerminalText::Line(warning.value("message", "")) << "\n";
   }
   if (!check.value("valid", false)) {
     return false;
   }
-  if (removes_data && !remove_data_) {
-    context.error << "Nothing is saved. To remove the data, use --remove-data.\n";
+  if (detaches_data && !detach_data_) {
+    context.error << "Nothing is saved. To save the change, use --detach-data.\n";
     return false;
   }
   return true;
 }
 
 ExitCode PlaneEditCommand::Save(const CommandContext& context, int generation,
-                                const json& patch) const {
+                                const json& state, const json& patch) const {
   const auto check = context.client.Call(
       {.operation = "planes.validate", .body = json{{"plane_name", plane_}, {"patch", patch}}});
   if (!check.Succeeded()) {
@@ -154,8 +154,17 @@ ExitCode PlaneEditCommand::Save(const CommandContext& context, int generation,
   if (!Accepted(context, check.Json())) {
     return ExitCode::kRefused;
   }
-  // A patch replaces a complete list. Without the generation it can remove the
-  // change of another user.
+  // A patch replaces a complete list, so it can remove the change of another
+  // user. A change of only the selected Skills keeps the generation.
+  const auto current =
+      context.client.Call({.operation = "planes.get", .arguments = {{"id", plane_}}});
+  if (!current.Succeeded()) {
+    return context.answer.Write(current);
+  }
+  if (current.Json().value("desired_state_v2", json()) != state) {
+    context.error << "error: The plane changed while you edited it. Nothing is saved.\n";
+    return ExitCode::kRefused;
+  }
   const auto saved =
       context.client.Call({.operation = "planes.update",
                            .arguments = {{"id", plane_}},
