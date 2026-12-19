@@ -19,10 +19,10 @@ NodeRunCommand::NodeRunCommand(CLI::App& module)
     : command_(module.add_subcommand("run", "Run one role of this node")) {
   command_->subcommand_fallthrough(false);
   command_->add_option("--role", role_,
-                       "compute and storage have the same program. control and connector read "
-                       "only the configuration file")
-      ->check(PermittedValues({"compute", "storage", "control", "connector"}))
-      ->capture_default_str();
+                       "compute and storage have the same program. Without this option the node has "
+                       "the roles of the configuration file. control and connector read only the "
+                       "configuration file")
+      ->check(PermittedValues({"compute", "storage", "control", "connector"}));
   node_.AddTo(*command_);
   node_.AddConnectionTo(*command_);
   command_->add_option("--compose-mode", compose_mode_, "skip: do not start the containers")
@@ -49,6 +49,9 @@ void NodeRunCommand::Run(const GlobalOptions& options) const {
 
 void NodeRunCommand::RunAgent(const GlobalOptions& options) const {
   auto node = node_.Resolve(options);
+  if (command_->count("--role") > 0) {
+    node.roles = {role_};
+  }
   node.compose_mode = compose_mode_.value_or(node.compose_mode);
   node.inventory_scan_interval_sec = report_interval_.value_or(node.inventory_scan_interval_sec);
   node.managed_disk_trim_interval_sec =

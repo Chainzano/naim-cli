@@ -81,6 +81,12 @@ void NodeInstallCommand::Run(const GlobalOptions& options) const {
     arguments.insert(arguments.end(),
                      {rename ? "--listen" + name.substr(name.rfind('-')) : name, *value});
   }
+  if (HasAgent()) {
+    const std::string compute = Has("compute") ? "compute" : "";
+    const std::string storage = Has("storage") ? "storage" : "";
+    const bool both = !compute.empty() && !storage.empty();
+    arguments.insert(arguments.end(), {"--roles", compute + (both ? "," : "") + storage});
+  }
   if (skip_systemctl_) {
     arguments.emplace_back("--skip-systemctl");
   }
@@ -128,14 +134,18 @@ void NodeInstallCommand::CheckInstalledRoles(const std::filesystem::path& config
   }
   const launcher::InstallLayoutResolver layout;
   const auto installed = launcher::GeneratedConfigLoader(layout).Load(config);
-  const auto check = [](const bool installed_role, const bool new_role, const std::string& role) {
+  const auto check = [&](const bool installed_role, const bool new_role, const std::string& role) {
     if (installed_role && !new_role) {
       throw std::runtime_error("This computer has the role " + role +
-                               ". Give all roles of the computer with --role.");
+                               ". Give all roles of the computer with --role, or first remove the "
+                               "role from " + config.string() + ".");
     }
   };
   check(installed.controller.db_path.has_value(), Has("control"), "control");
-  check(installed.hostd.node_name.has_value(), HasAgent(), "compute");
+  check(installed.hostd.node_name.has_value(), HasAgent(), "compute or storage");
+  for (const auto* role : {"compute", "storage"}) {
+    check(installed.hostd.roles.contains(role), Has(role), role);
+  }
   check(installed.connector.listen_port.has_value(), Has("connector"), "connector");
 }
 
