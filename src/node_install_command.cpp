@@ -97,7 +97,7 @@ void NodeInstallCommand::Run(const GlobalOptions& options) const {
   const launcher::InstallLayoutResolver layout;
   const launcher::ProcessRunner programs;
   const launcher::LauncherInstallService installation(layout, programs,
-                                                      launcher::NodeProgram::kNaimCli);
+                                                      launcher::InstalledProgram::kNaimCli);
   CheckInstalledRoles(installation.ParseLayout(launcher::LauncherCommandLine(arguments)).config_path);
   const auto self = std::filesystem::read_symlink("/proc/self/exe");
   if (Has("control")) {

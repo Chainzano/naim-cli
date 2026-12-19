@@ -36,7 +36,7 @@ void NodeServiceCommand::Run(const GlobalOptions&) const {
   const launcher::InstallLayoutResolver layout;
   const launcher::ProcessRunner programs;
   const launcher::LauncherInstallService installation(layout, programs,
-                                                      launcher::NodeProgram::kNaimCli);
+                                                      launcher::InstalledProgram::kNaimCli);
   for (const auto& service : services) {
     installation.ServiceCommand(action_, service, launcher::LauncherCommandLine(arguments));
   }

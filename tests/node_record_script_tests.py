@@ -93,11 +93,33 @@ with tempfile.TemporaryDirectory(prefix="naim-node-record-") as folder:
             waits = run("wait", "n1", "0")
             assert waits.returncode == 1 and "n1 is not connected" in waits.stderr, waits
             assert "session_state" in waits.stderr, waits
+            # The record of a node whose agent went away keeps its states.
+            def seen(seconds_ago, report_seconds_ago):
+                change("UPDATE registered_hosts SET session_state = 'connected', "
+                       "derived_role = 'compute', last_heartbeat_at = datetime('now', ?), "
+                       "last_inventory_scan_at = datetime('now', ?)",
+                       f"-{seconds_ago} seconds", f"-{report_seconds_ago} seconds")
+
+            agent_start = time.strftime("%Y-%m-%dT%H:%M:%S.123456789Z",
+                                        time.gmtime(time.time() - 60))
+            seen(600, 600)
+            gone = run("wait", "n1", "0")
+            assert gone.returncode == 1 and "wrong: last_heartbeat_at;" in gone.stderr, gone
+            seen(5, 600)
+            live = run("wait", "n1", "0")
+            assert live.returncode == 0 and '"session_state": "connected"' in live.stdout, live
+            old_report = run("wait", "n1", "0", agent_start)
+            assert old_report.returncode == 1, old_report
+            assert "wrong: last_inventory_scan_at;" in old_report.stderr, old_report
+            seen(5, 10)
+            new_report = run("wait", "n1", "0", agent_start)
+            assert new_report.returncode == 0, new_report
             unknown = run("wait", "n2", "0")
             assert unknown.returncode == 1 and "n2 is not connected" in unknown.stderr, unknown
             check_keys()
 
             # A stopped program also revokes its key.
+            seen(600, 600)
             with open(SCRIPT, encoding="utf-8") as source:
                 stopped = subprocess.Popen([sys.executable, "-", "wait", "n1", "60"], stdin=source,
                                            env=environment, stdout=subprocess.DEVNULL,

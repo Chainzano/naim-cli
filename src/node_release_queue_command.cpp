@@ -17,7 +17,9 @@ NodeReleaseQueueCommand::NodeReleaseQueueCommand(CLI::App& module)
   command_->add_option("--db", db_path_, "The database of the control node")
       ->required()
       ->check(CLI::ExistingFile);
-  command_->add_option("--manifest", manifest_path_, "The file of the release manifest, or - for the standard input")
+  command_
+      ->add_option("--manifest", manifest_path_,
+                   "The file of the release manifest, or - for the standard input")
       ->required();
   command_->add_option("--message", message_, "The text for the event log");
 }
