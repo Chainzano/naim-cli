@@ -64,6 +64,8 @@ try:
                     "mountpoint", "ip", "nsenter", "curl", "python3", "ssh-keygen", "tar", "timeout"):
         inside("sh", "-c", f"command -v {program}")
     inside("test", "-x", "/opt/naim/huggingface/bin/python")
+    contracts = json.loads(inside("cat", "/usr/share/naim/naim-contracts.json"))
+    assert contracts["contract_version"] == 1 and contracts["routes"], "wrong contracts"
     inside("test", "-f", "/etc/naim/security/naim-skill-runner.seccomp.json")
     if VULKAN:
         assert "libvulkan.so.1" in inside("ldconfig", "-p"), "no Vulkan loader"

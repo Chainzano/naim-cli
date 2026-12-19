@@ -26,8 +26,14 @@ target_link_libraries(
   PRIVATE
     CLI11::CLI11
 )
+set(NAIM_CLI_VERSION "" CACHE STRING "Version of naim-cli. Empty: the version of the library")
+if(NAIM_CLI_VERSION)
+  set(_naim_cli_version "${NAIM_CLI_VERSION}")
+else()
+  set(_naim_cli_version "${PROJECT_VERSION}")
+endif()
 set_source_files_properties(src/cli_app.cpp PROPERTIES
-  COMPILE_DEFINITIONS "NAIM_CLI_VERSION=\"${PROJECT_VERSION}\"")
+  COMPILE_DEFINITIONS "NAIM_CLI_VERSION=\"${_naim_cli_version}\"")
 naim_enable_strict_warnings(naim-cli-core)
 
 add_executable(naim-cli main.cpp)

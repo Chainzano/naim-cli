@@ -53,6 +53,9 @@ COPY --chmod=0644 scripts/naim-skill-runner-cgroup.py /usr/lib/naim/security/ski
 # Docker Compose reads the seccomp profile of the skill runner in this container.
 COPY --chmod=0644 scripts/security/naim-skill-runner.seccomp.json /etc/naim/security/naim-skill-runner.seccomp.json
 
+# The release of the Web UI reads the routes of the controller from this file.
+COPY --chmod=0644 contracts/naim-contracts.json /usr/share/naim/naim-contracts.json
+
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/runtime-libs/ /runtime/bin/runtime-libs/
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-cli /runtime/bin/naim-cli
 
