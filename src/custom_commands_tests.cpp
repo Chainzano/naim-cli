@@ -1,0 +1,432 @@
+#include <httplib.h>
+#include <unistd.h>
+
+#include <csignal>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "naim/cli/cli_app.h"
+#include "naim/cli/merge_patch.h"
+#include "naim/cli/upload_progress.h"
+
+namespace {
+
+using nlohmann::json;
+
+void Expect(bool condition, const std::string& message) {
+  if (!condition) {
+    throw std::runtime_error("custom_commands_tests: " + message);
+  }
+}
+
+// Sets a variable until the end of the test.
+class Variable final {
+ public:
+  Variable(const char* name, const std::string& value) : name_(name) {
+    if (const char* before = std::getenv(name)) {
+      before_ = before;
+    }
+    setenv(name, value.c_str(), 1);
+  }
+  ~Variable() { before_ ? setenv(name_, before_->c_str(), 1) : unsetenv(name_); }
+
+ private:
+  const char* name_;
+  std::optional<std::string> before_;
+};
+
+struct Result {
+  int code = 0;
+  std::string out;
+  std::string error;
+};
+
+// A controller with one answer for each route.
+class Controller final {
+ public:
+  using Answer = std::function<std::pair<int, std::string>(const json& body)>;
+
+  Controller()
+      : folder(std::filesystem::temp_directory_path() /
+               ("naim-cli-custom-" + std::to_string(getpid()))),
+        config_("XDG_CONFIG_HOME", folder.string()),
+        temporary_("TMPDIR", folder.string()) {
+    std::filesystem::create_directories(folder);
+    const auto handler = [this](const httplib::Request& request, httplib::Response& response) {
+      const std::lock_guard lock(mutex_);
+      const auto route = request.method + " " + request.path;
+      const auto body = json::parse(request.body, nullptr, false);
+      requests.emplace_back(route, body);
+      subject = request.get_header_value("X-Naim-Subject-Id");
+      const auto [status, text] =
+          answers.contains(route) ? answers.at(route)(body) : std::pair(404, std::string("{}"));
+      response.status = status;
+      response.set_content(
+          text, text.starts_with("event:") ? "text/event-stream" : "application/json");
+    };
+    server_.Get(".*", handler);
+    server_.Post(".*", handler);
+    server_.Patch(".*", handler);
+    server_.Delete(".*", handler);
+    port_ = server_.bind_to_any_port("127.0.0.1");
+    thread_ = std::thread([this] { server_.listen_after_bind(); });
+    server_.wait_until_ready();
+  }
+  ~Controller() {
+    server_.stop();
+    thread_.join();
+    std::error_code ignored;
+    std::filesystem::remove_all(folder, ignored);
+  }
+
+  void On(const std::string& route, const json& answer, int status = 200) {
+    answers[route] = [=](const json&) { return std::pair(status, answer.dump()); };
+  }
+  Result Run(std::vector<std::string> arguments, const std::string& input = {}) {
+    requests.clear();
+    arguments.insert(arguments.end(), {"--controller", "127.0.0.1:" + std::to_string(port_)});
+    std::vector<const char*> argv{"naim-cli"};
+    for (const auto& argument : arguments) {
+      argv.push_back(argument.c_str());
+    }
+    std::istringstream in(input);
+    std::ostringstream out;
+    std::ostringstream error;
+    const int code =
+        naim::cli::CliApp(in, out, error).Run(static_cast<int>(argv.size()), argv.data());
+    return {code, out.str(), error.str()};
+  }
+  const json* BodyOf(const std::string& route) const {
+    for (const auto& [name, body] : requests) {
+      if (name == route) {
+        return &body;
+      }
+    }
+    return nullptr;
+  }
+
+  const std::filesystem::path folder;
+  std::map<std::string, Answer> answers;
+  std::vector<std::pair<std::string, json>> requests;
+  // Of the last request.
+  std::string subject;
+
+ private:
+  Variable config_;
+  Variable temporary_;
+  std::mutex mutex_;
+  httplib::Server server_;
+  int port_ = 0;
+  std::thread thread_;
+};
+
+void TestMergePatch() {
+  const json before{{"a", 1}, {"b", {{"c", 1}, {"d", {1, 2}}}}, {"e", nullptr}, {"f", {{"g", 1}}}};
+  const json after{{"a", 1}, {"b", {{"c", 2}, {"d", {1}}}}, {"e", nullptr}, {"h", {{"i", true}}}};
+  const auto patch = naim::cli::MergePatch::Build(before, after);
+  Expect(patch == json{{"b", {{"c", 2}, {"d", {1}}}}, {"f", nullptr}, {"h", {{"i", true}}}},
+         "wrong patch: " + patch.dump());
+  auto result = before;
+  result.merge_patch(patch);
+  Expect(result == after, "the patch makes another state");
+  Expect(naim::cli::MergePatch::Build(after, after) == json::object(), "equal states have a patch");
+}
+
+void TestPlaneEdit() {
+  Controller controller;
+  const json state{{"plane_name", "a"}, {"features", {{"one", 1}, {"two", 2}}}};
+  const json patch{{"features", {{"one", 5}}}};
+  const std::string update = "PATCH /api/v1/planes/a";
+  const std::string restart = "POST /api/v1/planes/a/restart";
+  controller.On("GET /api/v1/planes/a", {{"desired_state_v2", state}});
+  controller.On("POST /api/v1/plane-editor/validation", {{"valid", true}, {"errors", {}}});
+  controller.On(update, {{"saved", "yes"}, {"restart_required", true}});
+  controller.On(restart, {{"restarted", "yes"}});
+
+  const auto script = (controller.folder / "my editor").string();
+  std::ofstream(script) << "#!/bin/sh\nstat -c %a \"$2\" > \"$0.mode\"\nsed -i \"$1\" \"$2\"\n";
+  std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+  const auto editor = [&](const std::string& change) {
+    return "'" + script + "' '" + change + "'";
+  };
+  const auto drafts = [&] {
+    int count = 0;
+    for (const auto& file : std::filesystem::directory_iterator(controller.folder)) {
+      count += file.path().string().contains("naim-plane-") ? 1 : 0;
+    }
+    return count;
+  };
+  {
+    const Variable visual("VISUAL", editor(R"(s/"one": 1/"one": 5/)"));
+    auto result = controller.Run({"planes", "edit", "a"});
+    Expect(result.code == 0 && result.out.contains("saved") && result.error.contains("restart"),
+           "wrong edit: " + result.out + result.error);
+    Expect(*controller.BodyOf(update) == json{{"patch", patch}} && !controller.BodyOf(restart) &&
+               *controller.BodyOf("POST /api/v1/plane-editor/validation") ==
+                   json{{"plane_name", "a"}, {"patch", patch}},
+           "wrong change of the plane");
+    std::string mode;
+    std::ifstream(script + ".mode") >> mode;
+    Expect(mode == "600" && drafts() == 0, "wrong temporary file");
+    result = controller.Run({"plane", "edit", "a", "--restart"});
+    Expect(result.code == 0 && controller.BodyOf(restart) && result.out.contains("restarted"),
+           "the plane does not restart");
+    controller.On(restart, {{"message", "busy"}}, 409);
+    result = controller.Run({"plane", "edit", "a", "--restart"});
+    Expect(result.code == 1 && result.error.contains("busy") &&
+               result.error.contains("The change is saved"),
+           "a refused restart hides the saved change: " + result.error);
+
+    controller.answers["GET /api/v1/planes/a"] = [=, read = 0](const json&) mutable {
+      auto answer = json{{"desired_state_v2", state}};
+      answer["desired_state_v2"]["features"]["two"] = 2 + read++;
+      return std::pair(200, answer.dump());
+    };
+    result = controller.Run({"planes", "edit", "a"});
+    Expect(result.code == 1 && result.error.contains("changed while") &&
+               !controller.BodyOf(update),
+           "an edit overwrites the change of another user");
+    controller.On("GET /api/v1/planes/a", {{"desired_state_v2", state}});
+    controller.On(update, {{"message", "conflict"}}, 409);
+    result = controller.Run({"planes", "edit", "a"});
+    Expect(result.code == 1 && result.error.contains("conflict") &&
+               result.error.contains("Your text is in"),
+           "a refused change loses the text");
+    const auto kept = drafts();
+
+    controller.On("POST /api/v1/plane-editor/validation",
+                  {{"valid", false}, {"errors", {"too many"}}});
+    result = controller.Run({"planes", "edit", "a"});
+    Expect(result.code == 1 && result.error.contains("too many") && !controller.BodyOf(update) &&
+               result.error.contains("Your text is in") && drafts() == kept + 1,
+           "a wrong state is saved: " + result.error);
+  }
+  {
+    const Variable visual("VISUAL", "");
+    const Variable editor_variable("EDITOR", "true");
+    Expect(controller.Run({"planes", "edit", "a"}).code == 0,
+           "an empty variable hides the other variable");
+  }
+  {
+    // The editor gets Ctrl+C together with this program.
+    const Variable visual("VISUAL", "kill -INT $PPID; kill -INT $PPID; true");
+    Expect(controller.Run({"planes", "edit", "a"}).code == 0, "Ctrl+C in the editor is an error");
+  }
+  {
+    const Variable visual("VISUAL", "true");
+    const auto result = controller.Run({"planes", "edit", "a"});
+    Expect(result.code == 0 && result.error.contains("no change") &&
+               controller.requests.size() == 1,
+           "an equal state is saved");
+  }
+  {
+    const Variable visual("VISUAL", "false");
+    Expect(controller.Run({"planes", "edit", "a"}).code == 2 && controller.requests.size() == 1,
+           "an editor with an error saves the state");
+  }
+  const auto file = (controller.folder / "state.json").string();
+  for (const auto* text : {"no json", R"({"plane_name":"a","features":{"one":null,"two":2}})"}) {
+    std::ofstream(file) << text;
+    const auto result = controller.Run({"planes", "edit", "a", "--file", file});
+    Expect(result.code == 2 && controller.requests.size() == 1 && std::filesystem::exists(file),
+           "a wrong file is sent: " + result.error);
+  }
+}
+
+void TestModelAdd() {
+  Controller controller;
+  const std::string inspect = "POST /api/v1/model-library/inspection";
+  const std::string download = "POST /api/v1/model-library/download";
+  json repository{{"found", true}, {"gated", "auto"}, {"variants", json::array()}};
+  controller.On(inspect, repository);
+  controller.On(download, {{"job", {{"id", "j"}}}});
+  auto result = controller.Run({"models", "add", "owner/name", "--node", "s1"});
+  Expect(result.code == 0 && result.error.contains("gated") &&
+             *controller.BodyOf(download) == json{{"source_type", "huggingface_repo"},
+                                                  {"source_repo", "owner/name"},
+                                                  {"source_revision", "main"},
+                                                  {"format", "model-directory"},
+                                                  {"model_id", "name"},
+                                                  {"target_subdir", "owner/name"},
+                                                  {"target_node_name", "s1"}},
+         "wrong import of a repository: " + result.error);
+
+  repository["gated"] = false;
+  repository["variants"] = {
+      {{"name", "a"}, {"quantization", "Q4_K_M"}, {"files", {"dir/a (1).gguf", "dir/a2.gguf"}}},
+      {{"name", "b"}, {"quantization", "Q8_0"}, {"files", {"b.gguf"}}},
+      {{"name", "c"}, {"quantization", "Q8_0"}, {"files", {"c.gguf"}}}};
+  controller.On(inspect, repository);
+  result = controller.Run(
+      {"models", "add", "owner/name", "--quantization", "q4_k_m", "--revision", "a/b"});
+  const std::string base = "https://huggingface.co/owner/name/resolve/a%2Fb/dir/";
+  Expect(result.code == 0 &&
+             *controller.BodyOf(download) ==
+                 json{{"source_urls", {base + "a%20(1).gguf", base + "a2.gguf"}},
+                      {"format", "gguf"},
+                      {"model_id", "name-Q4_K_M"},
+                      {"target_subdir", "owner/name/Q4_K_M"}},
+         "wrong import of a quantization: " + controller.requests.back().second.dump());
+  Expect(controller.Run({"models", "add", "owner/name", "--all"}).code == 0 &&
+             controller.BodyOf(download)->at("source_repo") == "owner/name",
+         "wrong import of all files");
+  for (const auto& [arguments, reason] : std::map<std::vector<std::string>, std::string>{
+           {{}, "Q4_K_M"}, {{"--quantization", "Q8_0"}, "more than one"},
+           {{"--quantization", "Q2"}, "Q4_K_M"}}) {
+    std::vector<std::string> command{"models", "add", "owner/name"};
+    command.insert(command.end(), arguments.begin(), arguments.end());
+    result = controller.Run(command);
+    Expect(result.code == 2 && result.error.contains(reason) && !controller.BodyOf(download),
+           "a wrong selection starts an import: " + result.error);
+  }
+  controller.On(inspect, {{"found", false}});
+  Expect(controller.Run({"models", "add", "owner/name"}).code == 2 && !controller.BodyOf(download),
+         "a missing repository starts an import");
+}
+
+void TestModelRemove() {
+  Controller controller;
+  const std::string start = "DELETE /api/v1/model-library";
+  const std::string jobs = "GET /api/v1/model-library/jobs";
+  const std::string status = "POST /api/v1/model-library/deletion-status";
+  // Gives the states one after the other. An empty text is an error of the
+  // server.
+  const auto states = [](std::vector<std::string> list, const std::function<json(json)>& make) {
+    return [=, at = std::size_t{0}](const json&) mutable {
+      const auto& state = list.at(std::min(at++, list.size() - 1));
+      return std::pair(state.empty() ? 500 : 200, make(state).dump());
+    };
+  };
+  const auto job = [](const json& state) {
+    return json{
+        {"jobs", {{{"id", "other"}, {"status", "failed"}}, {{"id", "j"}, {"status", state}}}}};
+  };
+  controller.On(start, {{"job", {{"id", "j"}}}}, 202);
+  controller.answers[jobs] = states({"queued", "", "completed"}, job);
+  auto result = controller.Run({"models", "remove", "m"});
+  Expect(result.code == 0 && result.out.contains("completed") && controller.requests.size() == 4 &&
+             *controller.BodyOf(start) == json{{"model_id", "m"}},
+         "wrong deletion: " + result.out + result.error);
+  controller.answers[jobs] = states({"failed"}, job);
+  Expect(controller.Run({"models", "remove", "m"}).code == 1, "a failed deletion has no error");
+  controller.On(jobs, {{"jobs", json::array()}});
+  Expect(controller.Run({"models", "remove", "m"}).code == 3, "a lost deletion has no error");
+
+  controller.On(start, {{"plan_id", "p"}, {"run_id", "r"}, {"state", "queued"}}, 202);
+  controller.answers[status] =
+      states({"issuing", "completed"}, [](const json& state) { return json{{"state", state}}; });
+  result = controller.Run({"models", "remove", "m"});
+  Expect(result.code == 0 && controller.requests.size() == 3 &&
+             *controller.BodyOf(status) == json{{"plan_id", "p"}, {"run_id", "r"}},
+         "wrong deletion of a training model: " + result.error);
+  controller.On(start, {{"message", "in use"}}, 409);
+  result = controller.Run({"models", "remove", "m"});
+  Expect(result.code == 1 && result.error.contains("in use"), "a refused deletion has no error");
+}
+
+void TestChat() {
+  Controller controller;
+  const std::string route = "POST /api/v1/planes/a/interaction/chat/completions/stream";
+  const auto event = [](const std::string& name, const json& data) {
+    return "event: " + name + "\ndata: " + data.dump() + "\n\n";
+  };
+  const std::string done = "event: done\ndata: [DONE]\n\n";
+  controller.answers[route] = [&](const json& body) {
+    const auto count = std::to_string(body.at("messages").size());
+    return std::pair(200, event("delta", {{"delta", "answer\n"}}) +
+                              event("delta", {{"delta", "\u001b" + count}}) + done);
+  };
+  auto result = controller.Run({"chat", "ask", "a", "one", "--model", "m"});
+  const json one{{"role", "user"}, {"content", "one"}};
+  Expect(result.code == 0 && result.out == "answer\n 1\n" &&
+             *controller.BodyOf(route) == json{{"messages", {one}}, {"model", "m"}},
+         "wrong answer: " + result.out + result.error);
+  result = controller.Run({"chat", "ask", "a"}, "one\n\ntwo\n");
+  Expect(result.code == 0 && controller.requests.size() == 2 &&
+             controller.requests.back().second.at("messages") ==
+                 json{one,
+                      {{"role", "assistant"}, {"content", "answer\n\u001b1"}},
+                      {{"role", "user"}, {"content", "two"}}},
+         "a conversation loses its messages");
+  result = controller.Run({"chat", "ask", "a", "one", "--output", "json"});
+  Expect(result.code == 0 && result.out.starts_with(R"({"data":{"delta":"answer\n"})"),
+         "wrong JSON: " + result.out);
+  controller.answers[route] = [&](const json&) {
+    return std::pair(200, event("error", {{"error", {{"message", "too slow"}}}}) + done);
+  };
+  Expect(controller.Run({"chat", "ask", "a", "one", "--subject", "anna"}).code == 1 &&
+             controller.subject == "anna",
+         "the person is not in the request");
+  for (const auto* output : {"table", "json"}) {
+    result = controller.Run({"chat", "ask", "a", "one", "--output", output});
+    Expect(result.code == 1 && result.error.contains("too slow"), "the error is lost");
+  }
+  controller.On(route, {{"message", "no plane"}}, 404);
+  result = controller.Run({"chat", "ask", "a"}, "one\ntwo\n");
+  Expect(result.code == 1 && result.error.contains("no plane") && controller.requests.size() == 1,
+         "a conversation continues after an error");
+  controller.answers[route] = [&](const json&) {
+    return std::pair(200, event("delta", {{"delta", "cut"}}));
+  };
+  Expect(controller.Run({"chat", "ask", "a", "one"}).code == 3, "a lost answer has no error");
+  controller.answers[route] = [&](const json&) {
+    kill(getpid(), SIGINT);
+    return std::pair(200, event("delta", {{"delta", "cut"}}) + done);
+  };
+  Expect(controller.Run({"chat", "ask", "a", "one"}).code == 3, "a stopped answer is complete");
+  Expect(controller.Run({"chat", "ask", "a"}, "one\ntwo\n").code == 0 &&
+             controller.requests.size() == 2,
+         "a stopped answer ends the conversation");
+}
+
+void TestUpload() {
+  Controller controller;
+  const auto file = (controller.folder / "data.jsonl").string();
+  std::ofstream(file) << "{}\n";
+  Expect(controller.Run({"training", "upload", file}).code == 2 && controller.requests.empty(),
+         "an upload needs a node");
+  controller.On("POST /api/v1/training/uploads", {{"message", "no storage"}}, 409);
+  Expect(controller.Run({"training", "upload", file + "x", "--node", "s1"}).code == 2 &&
+             controller.requests.empty(),
+         "a missing file is not a wrong command");
+  const auto result = controller.Run({"training", "upload", file, "--node", "s1"});
+  Expect(result.code == 1 && result.error.contains("no storage"),
+         "a refused upload has no error: " + result.error);
+
+  std::ostringstream out;
+  naim::cli::UploadProgress progress(out);
+  for (const auto bytes : {0, 5, 10, 11, 100}) {
+    Expect(progress.OnProgress({.id = "u",
+                                .state = "uploading",
+                                .confirmed_bytes = static_cast<std::uint64_t>(bytes),
+                                .size_bytes = 100}),
+           "the upload stops");
+  }
+  Expect(out.str() == "u: uploading 0%\nu: uploading 10%\nu: uploading 100%\n" &&
+             progress.Id() == "u",
+         "wrong progress: " + out.str());
+}
+
+}  // namespace
+
+int custom_commands_tests() {
+  TestMergePatch();
+  TestPlaneEdit();
+  TestModelAdd();
+  TestModelRemove();
+  TestChat();
+  TestUpload();
+  return 0;
+}

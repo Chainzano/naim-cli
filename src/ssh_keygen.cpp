@@ -1,14 +1,12 @@
 #include "naim/cli/ssh_keygen.h"
 
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <array>
 #include <cstdio>
 #include <memory>
 #include <sstream>
+#include <utility>
 
+#include "naim/cli/child_process.h"
 #include "naim/client/client_request_error.h"
 
 namespace naim::cli {
@@ -38,24 +36,8 @@ std::string SshKeygen::Run(std::vector<std::string> arguments, const std::string
     throw ClientRequestError("Cannot write a temporary file.");
   }
   std::rewind(in.get());
-  posix_spawn_file_actions_t actions;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_adddup2(&actions, fileno(in.get()), STDIN_FILENO);
-  posix_spawn_file_actions_adddup2(&actions, fileno(out.get()), STDOUT_FILENO);
   arguments.insert(arguments.begin(), "ssh-keygen");
-  std::vector<char*> argv;
-  for (auto& argument : arguments) {
-    argv.push_back(argument.data());
-  }
-  argv.push_back(nullptr);
-  pid_t child = 0;
-  const int started = posix_spawnp(&child, "ssh-keygen", &actions, nullptr, argv.data(), environ);
-  posix_spawn_file_actions_destroy(&actions);
-  int status = -1;
-  if (started != 0) {
-    throw ClientRequestError("Cannot start ssh-keygen. Install the OpenSSH client.");
-  }
-  if (waitpid(child, &status, 0) != child || status != 0) {
+  if (ChildProcess::Run(std::move(arguments), in.get(), out.get()) != 0) {
     // ssh-keygen wrote the cause to the standard error.
     throw ClientRequestError("ssh-keygen cannot use the SSH key.");
   }

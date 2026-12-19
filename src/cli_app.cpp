@@ -7,6 +7,7 @@
 #include "naim/cli/answer_writer.h"
 #include "naim/cli/api_command.h"
 #include "naim/cli/command_line.h"
+#include "naim/cli/custom_commands.h"
 #include "naim/cli/controller_connection.h"
 #include "naim/cli/event_writer.h"
 #include "naim/cli/op_command.h"
@@ -53,6 +54,7 @@ ExitCode CliApp::Execute(const int argc, const char* const* argv) {
   const SessionCommand session(app);
   const ApiCommand api(app);
   const OperationCommands commands(app);
+  const CustomCommands custom(app);
   AllowProgramOptions(app);
   try {
     app.parse(CommandLine::Arguments(argc, argv));
@@ -64,6 +66,15 @@ ExitCode CliApp::Execute(const int argc, const char* const* argv) {
   }
   if (const auto code = session.Run(options, AnswerWriter(options.Json(), out_, error_))) {
     return *code;
+  }
+  if (const auto* command = custom.Selected()) {
+    const auto client = ControllerConnection::Open(options);
+    const AnswerWriter answer(options.Json(), out_, error_);
+    try {
+      return command->Run({client, answer, options.Json(), options.subject, in_, out_, error_});
+    } catch (const nlohmann::json::exception&) {
+      throw ClientTransportError("The controller gave an answer with a wrong form.");
+    }
   }
   for (const auto& call : {op.Call(in_), api.Call(in_), commands.Call(in_)}) {
     if (call) {

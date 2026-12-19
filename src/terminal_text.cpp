@@ -1,12 +1,20 @@
 #include "naim/cli/terminal_text.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace naim::cli {
 
-std::string TerminalText::Line(std::string text) {
+std::string TerminalText::Line(std::string text) { return Clean(std::move(text), false); }
+
+std::string TerminalText::Text(std::string text) { return Clean(std::move(text), true); }
+
+std::string TerminalText::Clean(std::string text, const bool keep_lines) {
   for (std::size_t at = 0; at < text.size(); ++at) {
     const auto letter = static_cast<unsigned char>(text[at]);
+    if (keep_lines && (letter == '\n' || letter == '\t')) {
+      continue;
+    }
     // In UTF-8, the control characters U+0080 to U+009F start with 0xC2.
     const bool second_set = letter == 0xc2 && at + 1 < text.size() &&
                             static_cast<unsigned char>(text[at + 1]) < 0xa0;
