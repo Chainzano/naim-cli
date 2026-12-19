@@ -12,6 +12,11 @@ class ControlServer final {
   // Works until SIGTERM or Ctrl+C. `node_name` is the node on this computer, or
   // empty.
   static void Run(controller::ControlNodeOptions options, const std::string& node_name);
+
+ private:
+  // The settings of the environment, with the addresses of this server.
+  static controller::ControlNodeSettings Settings(const controller::ControlNodeOptions& options,
+                                                  const std::string& node_name);
 };
 
 }  // namespace naim::cli
