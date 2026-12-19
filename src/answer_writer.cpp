@@ -3,13 +3,16 @@
 #include <nlohmann/json.hpp>
 #include <ostream>
 
+#include "naim/cli/table_writer.h"
+#include "naim/cli/terminal_text.h"
+
 namespace naim::cli {
 
 using nlohmann::json;
 
 ExitCode AnswerWriter::Write(const client::ClientResponse& response) const {
   if (!response.Succeeded()) {
-    const auto reason = Reason(response);
+    const auto reason = TerminalText::Line(Reason(response));
     error_ << "error: HTTP status " << response.status << (reason.empty() ? "" : ": ") << reason
            << "\n";
     return ExitCode::kRefused;
@@ -18,8 +21,10 @@ ExitCode AnswerWriter::Write(const client::ClientResponse& response) const {
   if (answer.is_discarded()) {
     // For example a file.
     out_ << response.body;
-  } else {
+  } else if (json_) {
     out_ << answer.dump(2) << "\n";
+  } else {
+    TableWriter::Write(answer, out_);
   }
   return ExitCode::kDone;
 }

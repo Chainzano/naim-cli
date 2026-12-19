@@ -13,7 +13,17 @@ namespace naim::cli {
 using client::ClientRequestError;
 using nlohmann::json;
 
-json OperationArguments::Parse(const std::string& text, std::istream& input) {
+json OperationArguments::Parse(const std::string& option, const std::string& text,
+                               std::istream& input) {
+  auto value = ParseValue(option, text, input);
+  if (!value.is_object()) {
+    throw ClientRequestError("The value of " + option + " is not a JSON object.");
+  }
+  return value;
+}
+
+json OperationArguments::ParseValue(const std::string& option, const std::string& text,
+                                    std::istream& input) {
   const auto read = [](std::istream& stream) {
     return std::string(std::istreambuf_iterator<char>(stream), {});
   };
@@ -23,16 +33,16 @@ json OperationArguments::Parse(const std::string& text, std::istream& input) {
   } else if (text.starts_with('@')) {
     std::ifstream file(text.substr(1), std::ios::binary);
     if (!file) {
-      throw ClientRequestError("Cannot read the file of --args.");
+      throw ClientRequestError("Cannot read the file of " + option + ".");
     }
     content = read(file);
   }
   // The text can have a secret, so the error does not show it.
-  auto arguments = json::parse(content, nullptr, false);
-  if (!arguments.is_object()) {
-    throw ClientRequestError("The value of --args is not a JSON object.");
+  auto value = json::parse(content, nullptr, false);
+  if (value.is_discarded()) {
+    throw ClientRequestError("The value of " + option + " is not JSON.");
   }
-  return arguments;
+  return value;
 }
 
 client::ClientRequest OperationArguments::Request(const operations::Operation& operation,
@@ -65,10 +75,11 @@ std::string OperationArguments::Text(const std::string& name, const json& value)
   if (value.is_string()) {
     return value.get<std::string>();
   }
-  if (value.is_number() || value.is_boolean()) {
+  // The text of a larger number or of a fraction can be different.
+  if (value.is_number_integer() || value.is_boolean()) {
     return value.dump();
   }
-  throw ClientRequestError("The argument '" + name + "' is not a text, a number or a boolean.");
+  throw ClientRequestError("The argument '" + name + "' is not a text, an integer or a boolean.");
 }
 
 }  // namespace naim::cli

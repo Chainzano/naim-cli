@@ -4,11 +4,12 @@ namespace naim::cli {
 
 enum class ExitCode {
   kDone = 0,
-  // The controller refused the operation.
+  // The controller answered with an error.
   kRefused = 1,
   // The command or its input is wrong. Nothing was sent.
   kWrongCommand = 2,
-  // The controller gave no complete answer. The operation can be done or not.
+  // There is no complete answer, or the program cannot write it. The operation
+  // can be done or not.
   kNoAnswer = 3,
 };
 

@@ -1,12 +1,15 @@
 #pragma once
 
 #include <iosfwd>
-#include <optional>
-#include <string>
 
-#include "naim/cli/connection_options.h"
 #include "naim/cli/exit_code.h"
-#include "naim/operations/operation.h"
+#include "naim/cli/global_options.h"
+#include "naim/cli/operation_call.h"
+
+namespace CLI {
+class App;
+class ParseError;
+}
 
 namespace naim::cli {
 
@@ -19,11 +22,16 @@ class CliApp final {
   int Run(int argc, const char* const* argv);
 
  private:
-  ExitCode RunOperation(const operations::Operation& operation, const std::string& arguments,
-                        const std::optional<std::string>& subject,
-                        const ConnectionOptions& connection);
-  // Throws ClientRequestError for an unknown name.
-  static const operations::Operation& Find(const std::string& name);
+  ExitCode Execute(int argc, const char* const* argv);
+  // All commands below `app` also take the options of the program. The parser
+  // permits this only after it has all options: "models jobs" and "models jobs
+  // delete" have the same arguments.
+  static void AllowProgramOptions(CLI::App& app);
+  // Throws ClientRequestError before the request, and ClientTransportError
+  // after it.
+  ExitCode Call(const OperationCall& call, const GlobalOptions& options) const;
+  // Also writes the help and the version.
+  ExitCode Stop(const CLI::App& app, const CLI::ParseError& error) const;
 
   std::istream& in_;
   std::ostream& out_;

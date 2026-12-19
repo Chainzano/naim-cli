@@ -11,13 +11,16 @@ namespace naim::cli {
 // Writes the answer of an operation to `out`, or a refusal to `error`.
 class AnswerWriter final {
  public:
-  AnswerWriter(std::ostream& out, std::ostream& error) : out_(out), error_(error) {}
+  // json: the complete answer. Without it, see TableWriter.
+  AnswerWriter(bool json, std::ostream& out, std::ostream& error)
+      : json_(json), out_(out), error_(error) {}
 
   ExitCode Write(const client::ClientResponse& response) const;
 
  private:
   static std::string Reason(const client::ClientResponse& response);
 
+  bool json_;
   std::ostream& out_;
   std::ostream& error_;
 };

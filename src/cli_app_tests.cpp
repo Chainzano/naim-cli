@@ -139,15 +139,21 @@ void TestCatalog() {
   const auto planes = Run({"op", "list", "--module", "planes"}).out;
   Expect(planes.contains("planes.start") && !planes.contains("models.list"),
          "the list has another module");
-  const auto approve = Run({"op", "describe", "models.quantize"}).out;
-  Expect(approve.contains("Arguments in \"body\"") && approve.contains("necessary"),
-         "the text does not have the body: " + approve);
+  const auto quantize = Run({"op", "describe", "models.quantize"}).out;
+  Expect(quantize.contains("Arguments in \"body\"") && quantize.contains("necessary"),
+         "the text does not have the body: " + quantize);
+  const auto forward =
+      json::parse(Run({"op", "describe", "office.forward", "--output", "json"}).out).at("input");
+  Expect(forward.at("properties").contains("path") && forward.at("properties").contains("method") &&
+             forward.at("required") == json{"id", "path", "method"},
+         "the schema has other arguments than the command: " + forward.dump());
 }
 
 void TestRun() {
   Server server;
   server.body = R"({"planes":[]})";
-  const auto list = Run({"op", "run", "planes.list", "--controller", server.Address()});
+  const auto list =
+      Run({"op", "run", "planes.list", "--controller", server.Address(), "--output", "json"});
   Expect(list.code == 0 && json::parse(list.out) == json{{"planes", json::array()}} &&
              server.Last().path == "/api/v1/planes" &&
              !server.Last().has_header("Authorization"),
@@ -180,7 +186,8 @@ void TestRefusals() {
            {R"({"status":"x","message":"not now"})", "not now"},
            {R"({"error":"code"})", "code"},
            {R"({"other":1})", R"({"other":1})"},
-           {"text", "text"}}) {
+           {"text", "text"},
+           {R"({"message":"a\u001b[2Jb"})", "a [2Jb"}}) {
     server.body = body;
     const auto result = Run({"op", "run", "planes.list", "--controller", server.Address()});
     Expect(result.code == 1 && result.out.empty() &&
@@ -189,6 +196,19 @@ void TestRefusals() {
   }
   const auto none = Run({"op", "run", "planes.list", "--controller", "127.0.0.1:1"});
   Expect(none.code == 3 && none.out.empty(), "no answer has another code");
+
+  // The program cannot write the answer.
+  server.status = 200;
+  std::istringstream in;
+  std::ostream lost(nullptr);
+  std::ostringstream error;
+  const auto address = server.Address();
+  const std::vector<const char*> command{"naim-cli",     "planes",       "list",
+                                         "--controller", address.c_str()};
+  naim::cli::CliApp app(in, lost, error);
+  Expect(app.Run(static_cast<int>(command.size()), command.data()) == 3 &&
+             error.str().contains("Cannot write"),
+         "a lost answer is complete");
 }
 
 void TestStream() {
@@ -218,7 +238,7 @@ void TestArguments() {
     Expect(result.code == 2 && result.error.contains(text),
            "wrong error for " + arguments + ": " + result.error);
   };
-  refused("planes.get", "{", "not a JSON object");
+  refused("planes.get", "{", "not JSON");
   refused("planes.get", "[]", "not a JSON object");
   refused("planes.get", "@/nonexistent", "Cannot read the file");
   refused("planes.get", "{}", "'id' is missing");
@@ -226,6 +246,7 @@ void TestArguments() {
   refused("planes.get", R"({"id":"a","body":{}})", "no argument 'body'");
   refused("planes.get", R"({"id":"a","method":"PUT"})", "no argument 'method'");
   refused("planes.get", R"({"id":{"a":1}})", "'id' is not a text");
+  refused("planes.get", R"({"id":12345678901234567890123})", "'id' is not a text");
   refused("events.list", R"({"query":[]})", "'query' is not an object");
   refused("events.list", R"({"query":{"limit":null}})", "'limit' is not a text");
 
@@ -241,7 +262,8 @@ void TestConnection() {
   const auto none = Run({"op", "run", "planes.list"});
   Expect(none.code == 2 && none.error.contains("no controller address"), none.error);
   for (const auto* remote : {"naim.example.com", "10.0.0.1:18080", "127.example.com:1",
-                             "localhost.example.com", "[::2]:1"}) {
+                             "localhost.example.com", "[::2]:1", "127.0.0.1.5", "127.0.0.999",
+                             "127.1", "127.", "localhost."}) {
     const auto result = Run({"op", "run", "planes.list", "--controller", remote});
     Expect(result.code == 2 && result.error.contains("must start with https://"),
            std::string("an address without a scheme is accepted: ") + remote);
@@ -272,6 +294,8 @@ void TestConnection() {
   const auto missing = Run({"op", "run", "planes.list", "--key-file", file.string()});
   Expect(missing.code == 2 && missing.error.contains("--key-file"),
          "a key file that is missing is ignored");
+  Expect(Run({"op", "run", "planes.list", "--key-file", ""}).code == 2,
+         "an empty name of the key file is the credential of the environment");
 }
 
 }  // namespace
