@@ -1,7 +1,9 @@
 # Command line program of NAIM.
 #
-#   naim-cli-core   all logic of the program except the entry point. It calls a
-#                   controller through Naim::Client.
+#   naim-cli-core   all logic of the program except the entry point. Most
+#                   commands call a controller through Naim::Client. The
+#                   commands for this computer use Naim::Api, Naim::Host and
+#                   Naim::Install.
 #   naim-cli        thin executable (main.cpp).
 #
 # The program is not a part of the Naim CMake package.
@@ -17,6 +19,10 @@ target_link_libraries(
   PUBLIC
     naim-client
     naim-operations
+    naim-api
+    naim-hostd-core
+    naim-launcher-core
+    naim-server-connector-core
   PRIVATE
     CLI11::CLI11
 )

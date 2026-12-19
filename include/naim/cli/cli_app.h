@@ -13,7 +13,8 @@ class ParseError;
 
 namespace naim::cli {
 
-// The program naim-cli: the command line client of the platform.
+// The program naim-cli: the command line client of the platform, and the
+// programs of a node.
 class CliApp final {
  public:
   CliApp(std::istream& in, std::ostream& out, std::ostream& error);

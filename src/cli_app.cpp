@@ -10,6 +10,7 @@
 #include "naim/cli/custom_commands.h"
 #include "naim/cli/controller_connection.h"
 #include "naim/cli/event_writer.h"
+#include "naim/cli/local_commands.h"
 #include "naim/cli/op_command.h"
 #include "naim/cli/operation_arguments.h"
 #include "naim/cli/operation_commands.h"
@@ -45,7 +46,7 @@ int CliApp::Run(const int argc, const char* const* argv) {
 }
 
 ExitCode CliApp::Execute(const int argc, const char* const* argv) {
-  CLI::App app("The command line client of NAIM.", "naim-cli");
+  CLI::App app("The command line client and the node program of NAIM.", "naim-cli");
   app.set_version_flag("--version", NAIM_CLI_VERSION);
   app.require_subcommand(1);
   GlobalOptions options;
@@ -55,6 +56,7 @@ ExitCode CliApp::Execute(const int argc, const char* const* argv) {
   const ApiCommand api(app);
   const OperationCommands commands(app);
   const CustomCommands custom(app);
+  const LocalCommands local(app);
   AllowProgramOptions(app);
   try {
     app.parse(CommandLine::Arguments(argc, argv));
@@ -63,6 +65,9 @@ ExitCode CliApp::Execute(const int argc, const char* const* argv) {
   }
   if (op.Show(options.Json(), out_)) {
     return ExitCode::kDone;
+  }
+  if (const auto code = local.Run(options, error_)) {
+    return *code;
   }
   if (const auto code = session.Run(options, AnswerWriter(options.Json(), out_, error_))) {
     return *code;
