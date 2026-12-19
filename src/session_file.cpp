@@ -6,6 +6,7 @@
 #include <fstream>
 #include <system_error>
 
+#include "naim/cli/private_file.h"
 #include "naim/client/client_request_error.h"
 #include "naim/client/config_folder.h"
 #include "naim/client/controller_address.h"
@@ -52,6 +53,7 @@ json SessionFile::Read() {
   if (!std::filesystem::exists(path)) {
     return json::object();
   }
+  PrivateFile::Check(path);
   std::ifstream file(path);
   auto sessions = json::parse(file, nullptr, false);
   if (!sessions.is_object()) {

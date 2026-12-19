@@ -319,6 +319,14 @@ void TestConnection() {
                     ("naim-cli-key-" + std::to_string(std::hash<std::thread::id>{}(
                                            std::this_thread::get_id())));
   std::ofstream(file) << "from-file\n";
+  using std::filesystem::perms;
+  for (const auto rights : {perms::group_read, perms::others_read}) {
+    std::filesystem::permissions(file, perms::owner_read | rights);
+    const auto open = Run({"op", "run", "planes.list", "--key-file", file.string()});
+    Expect(open.code == 2 && open.error.contains("chmod 600"),
+           "other users can read the key file: " + open.error);
+  }
+  std::filesystem::permissions(file, perms::owner_read);
   const auto with_file = Run({"op", "run", "planes.list", "--key-file", file.string()});
   std::filesystem::remove(file);
   Expect(with_file.code == 0 &&

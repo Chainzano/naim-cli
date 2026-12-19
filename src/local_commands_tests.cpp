@@ -163,8 +163,9 @@ void TestNodeInstall() {
 
   Expect(install({"--role", "control,compute,connector", "--node", "n1", "--internal-listen-host",
                   "127.0.0.1", "--compose-mode", "skip", "--connector-port", "18399",
-                  "--inventory-scan-interval-sec", "77", "--managed-disk-trim-interval-sec", "88"}) ==
-             0,
+                  "--inventory-scan-interval-sec", "77", "--managed-disk-trim-interval-sec", "88",
+                  "--mcp-allowed-hosts", "naim.example, 10.0.0.5", "--mcp-allowed-origins",
+                  "https://app.example"}) == 0,
          "no installation: " + computer.error);
   const auto config = Read(path("config.toml"));
   for (const auto* line : {"compose_mode = \"skip\"", "listen_port = 18399", "roles = \"compute\"",
@@ -172,6 +173,9 @@ void TestNodeInstall() {
                            "managed_disk_trim_interval_sec = 88"}) {
     Expect(config.contains(line), "the configuration has not " + std::string(line));
   }
+  Expect(install({"--role", "control,compute,connector", "--mcp-allowed-hosts", "a\"\nUser=b"}) == 1 &&
+             computer.error.contains("--mcp-allowed-hosts"),
+         "a list of hosts changes the service: " + computer.error);
   Expect(install({"--role", "connector"}) == 1 && computer.error.contains("role control") &&
              Read(path("config.toml")) == config,
          "an installation removes the role control: " + computer.error);
@@ -189,6 +193,11 @@ void TestNodeInstall() {
              unit("naim-node-host-restore.service")
                  .contains(" node restore --phase storage" + end),
          "wrong services");
+  Expect(unit("naim-node-controller.service")
+                 .contains("\nEnvironment=\"NAIM_MCP_ALLOWED_HOSTS=naim.example, 10.0.0.5\"\n") &&
+             unit("naim-node-controller.service")
+                 .contains("\nEnvironment=\"NAIM_MCP_ALLOWED_ORIGINS=https://app.example\"\n"),
+         "the service has no addresses for MCP");
   const auto node =
       naim::ControllerStore(path("state/controller.sqlite")).LoadRegisteredHost("n1");
   Expect(node && node->registration_state == "registered", "the local node is not registered");

@@ -11,6 +11,7 @@
 #include "naim/cli/controller_connection.h"
 #include "naim/cli/event_writer.h"
 #include "naim/cli/local_commands.h"
+#include "naim/cli/mcp_serve_command.h"
 #include "naim/cli/op_command.h"
 #include "naim/cli/operation_arguments.h"
 #include "naim/cli/operation_commands.h"
@@ -57,6 +58,7 @@ ExitCode CliApp::Execute(const int argc, const char* const* argv) {
   const OperationCommands commands(app);
   const CustomCommands custom(app);
   const LocalCommands local(app);
+  const McpServeCommand mcp(app);
   AllowProgramOptions(app);
   try {
     app.parse(CommandLine::Arguments(argc, argv));
@@ -70,6 +72,9 @@ ExitCode CliApp::Execute(const int argc, const char* const* argv) {
     return *code;
   }
   if (const auto code = session.Run(options, AnswerWriter(options.Json(), out_, error_))) {
+    return *code;
+  }
+  if (const auto code = mcp.Run(options, in_, out_)) {
     return *code;
   }
   if (const auto* command = custom.Selected()) {
