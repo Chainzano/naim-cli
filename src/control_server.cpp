@@ -40,7 +40,9 @@ controller::ControlNodeSettings ControlServer::Settings(
          "http://" + *options.internal_listen_host + ":" + port);
   }
   give("NAIM_HOSTD_NODE_NAME", node_name);
-  auto settings = controller::ControlNodeSettingsLoader(environment).Load();
+  const controller::ControlNodeSettingsLoader loader(environment);
+  auto settings = loader.Load();
+  settings.control.telemetry = loader.Telemetry();
   // The dashboard shows this address. It must not name a Skills Factory that
   // this server does not use.
   settings.control.upstreams.skills_factory = options.skills_factory_upstream.value_or("");
