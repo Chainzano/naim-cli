@@ -29,14 +29,18 @@ class PlaneEditCommand final : public CustomCommand {
   static nlohmann::json Read(const std::string& file);
   // Throws ClientRequestError if a merge patch cannot make this change.
   static nlohmann::json Patch(const nlohmann::json& state, const nlohmann::json& changed);
-  // `state` is the state before the change.
-  ExitCode Save(const CommandContext& context, const nlohmann::json& state,
+  // Shows the errors and warnings of planes.validate. False if the change must
+  // not be saved.
+  bool Accepted(const CommandContext& context, const nlohmann::json& check) const;
+  // `generation` is the generation before the change.
+  ExitCode Save(const CommandContext& context, int generation,
                 const nlohmann::json& patch) const;
 
   CLI::App* command_;
   std::string plane_;
   std::optional<std::string> file_;
   bool restart_ = false;
+  bool remove_data_ = false;
 };
 
 }  // namespace naim::cli

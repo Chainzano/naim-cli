@@ -150,7 +150,8 @@ void TestPlaneEdit() {
   const json patch{{"features", {{"one", 5}}}};
   const std::string update = "PATCH /api/v1/planes/a";
   const std::string restart = "POST /api/v1/planes/a/restart";
-  controller.On("GET /api/v1/planes/a", {{"desired_state_v2", state}});
+  controller.On("GET /api/v1/planes/a",
+                {{"desired_state_v2", state}, {"desired_generation", 7}});
   controller.On("POST /api/v1/plane-editor/validation", {{"valid", true}, {"errors", {}}});
   controller.On(update, {{"saved", "yes"}, {"restart_required", true}});
   controller.On(restart, {{"restarted", "yes"}});
@@ -173,7 +174,8 @@ void TestPlaneEdit() {
     auto result = controller.Run({"planes", "edit", "a"});
     Expect(result.code == 0 && result.out.contains("saved") && result.error.contains("restart"),
            "wrong edit: " + result.out + result.error);
-    Expect(*controller.BodyOf(update) == json{{"patch", patch}} && !controller.BodyOf(restart) &&
+    Expect(*controller.BodyOf(update) == json{{"patch", patch}, {"expected_generation", 7}} &&
+               !controller.BodyOf(restart) &&
                *controller.BodyOf("POST /api/v1/plane-editor/validation") ==
                    json{{"plane_name", "a"}, {"patch", patch}},
            "wrong change of the plane");
@@ -189,18 +191,21 @@ void TestPlaneEdit() {
                result.error.contains("The change is saved"),
            "a refused restart hides the saved change: " + result.error);
 
-    controller.answers["GET /api/v1/planes/a"] = [=, read = 0](const json&) mutable {
-      auto answer = json{{"desired_state_v2", state}};
-      answer["desired_state_v2"]["features"]["two"] = 2 + read++;
-      return std::pair(200, answer.dump());
-    };
+    controller.On("POST /api/v1/plane-editor/validation",
+                  {{"valid", true},
+                   {"errors", json::array()},
+                   {"warnings", {{{"message", "Data goes."}, {"removes_data", true}}}}});
     result = controller.Run({"planes", "edit", "a"});
-    Expect(result.code == 1 && result.error.contains("changed while") &&
-               !controller.BodyOf(update),
-           "an edit overwrites the change of another user");
-    controller.On("GET /api/v1/planes/a", {{"desired_state_v2", state}});
+    Expect(result.code == 1 && result.error.contains("warning: Data goes.") &&
+               result.error.contains("--remove-data") && !controller.BodyOf(update),
+           "the stored data goes away without a question: " + result.error);
+    result = controller.Run({"planes", "edit", "a", "--remove-data"});
+    Expect(result.code == 0 && result.error.contains("warning: Data goes.") &&
+               controller.BodyOf(update),
+           "the flag does not save the change: " + result.error);
+
     controller.On(update, {{"message", "conflict"}}, 409);
-    result = controller.Run({"planes", "edit", "a"});
+    result = controller.Run({"planes", "edit", "a", "--remove-data"});
     Expect(result.code == 1 && result.error.contains("conflict") &&
                result.error.contains("Your text is in"),
            "a refused change loses the text");
@@ -249,35 +254,31 @@ void TestModelAdd() {
   Controller controller;
   const std::string inspect = "POST /api/v1/model-library/inspection";
   const std::string download = "POST /api/v1/model-library/download";
-  json repository{{"found", true}, {"gated", "auto"}, {"variants", json::array()}};
+  const json whole{{"source_repo", "owner/name"}, {"model_id", "name"}, {"target_subdir", "a"}};
+  json repository{{"found", true}, {"gated", "auto"}, {"variants", json::array()},
+                  {"download", whole}};
   controller.On(inspect, repository);
   controller.On(download, {{"job", {{"id", "j"}}}});
-  auto result = controller.Run({"models", "add", "owner/name", "--node", "s1"});
+  auto result = controller.Run({"models", "add", "owner/name"});
   Expect(result.code == 0 && result.error.contains("gated") &&
-             *controller.BodyOf(download) == json{{"source_type", "huggingface_repo"},
-                                                  {"source_repo", "owner/name"},
-                                                  {"source_revision", "main"},
-                                                  {"format", "model-directory"},
-                                                  {"model_id", "name"},
-                                                  {"target_subdir", "owner/name"},
-                                                  {"target_node_name", "s1"}},
+             *controller.BodyOf(download) == whole,
          "wrong import of a repository: " + result.error);
 
+  const auto variant = [](const std::string& name, const std::string& quantization) {
+    return json{{"quantization", quantization},
+                {"download", {{"source_urls", {name}}, {"model_id", name}}}};
+  };
   repository["gated"] = false;
-  repository["variants"] = {
-      {{"name", "a"}, {"quantization", "Q4_K_M"}, {"files", {"dir/a (1).gguf", "dir/a2.gguf"}}},
-      {{"name", "b"}, {"quantization", "Q8_0"}, {"files", {"b.gguf"}}},
-      {{"name", "c"}, {"quantization", "Q8_0"}, {"files", {"c.gguf"}}}};
+  repository["variants"] = {variant("a", "Q4_K_M"), variant("b", "Q8_0"), variant("c", "Q8_0")};
   controller.On(inspect, repository);
-  result = controller.Run(
-      {"models", "add", "owner/name", "--quantization", "q4_k_m", "--revision", "a/b"});
-  const std::string base = "https://huggingface.co/owner/name/resolve/a%2Fb/dir/";
-  Expect(result.code == 0 &&
-             *controller.BodyOf(download) ==
-                 json{{"source_urls", {base + "a%20(1).gguf", base + "a2.gguf"}},
-                      {"format", "gguf"},
-                      {"model_id", "name-Q4_K_M"},
-                      {"target_subdir", "owner/name/Q4_K_M"}},
+  result = controller.Run({"models", "add", "owner/name", "--quantization", "q4_k_m",
+                           "--revision", "a/b", "--node", "s1", "--folder", "f"});
+  Expect(result.code == 0 && *controller.BodyOf(inspect) == json{{"source_repo", "owner/name"},
+                                                                 {"source_revision", "a/b"}} &&
+             *controller.BodyOf(download) == json{{"source_urls", {"a"}},
+                                                  {"model_id", "a"},
+                                                  {"target_subdir", "f"},
+                                                  {"target_node_name", "s1"}},
          "wrong import of a quantization: " + controller.requests.back().second.dump());
   Expect(controller.Run({"models", "add", "owner/name", "--all"}).code == 0 &&
              controller.BodyOf(download)->at("source_repo") == "owner/name",
