@@ -49,7 +49,7 @@ scripts/update-library.sh <full commit of naim-node>
 
 `fetch-library.sh` refuses a package that does not have this commit, that is not from a release on `main`, or that has another backend or architecture.
 
-The registry keeps only the two newest releases of the library. So the pinned images have their own tags: `retained-naim-cli` for `cuda` and `retained-naim-cli-vulkan` for `vulkan`. The gate on `main` and each workflow run on `main` set them before a build. If a tag cannot be set, the workflow stops. A pull request does not move the tags, because `main` still uses the old pin. Merge a new pin before two more releases of the library.
+The registry keeps only the two newest releases of the library. So the pinned images have their own tags: `retained-naim-cli` for `cuda` and `retained-naim-cli-vulkan` for `vulkan`. The gate and the release set them before a build, but only for the head of `main`: an old run does not move them back. A rollback does not change them. If a tag cannot be set, the workflow stops. A pull request does not move the tags, because `main` still uses the old pin. Merge a new pin before two more releases of the library.
 
 ### A library that is not released
 
@@ -65,7 +65,7 @@ The gate that starts with the pull request stays red, because it accepts only a 
 
 `NAIM CLI gate` runs for each pull request and for each change on `main`. It checks the scripts, then builds and tests the program and its AMD64 image on buildhost. It pushes no image.
 
-`NAIM CLI release` starts by hand on `main`:
+`NAIM CLI release` starts by hand, in each mode only from the branch `main`:
 
 | `release_mode` | Result |
 |---|---|
@@ -75,5 +75,7 @@ The gate that starts with the pull request stays red, because it accepts only a 
 | `rollback` | Puts main back to the state before the release `revision` |
 
 A rollback puts the database and the Skills store of the snapshot back. Changes after the snapshot are lost.
+
+A rollback does not need buildhost or the registry to get its scripts. Each deployment saves the shared scripts on main before it changes main, in `/srv/example/control/releases/library-scripts/<commit of the library>/`. The file `current-naim-cli` in `library-scripts` has the commit of the last deployment of this repository. Main keeps the three newest folders and the folders of all `current-*` files. Only when main has no copy, the rollback gets the scripts from the pinned package on buildhost.
 
 Only one deployment at a time changes main: all repositories use the same lock on main. A release that fails between two states keeps the lock, and its error shows the owner of the lock. Give this owner as `lock_owner` when you start the rollback. The owner is the text `<repository>/<run>`.
