@@ -1,20 +1,25 @@
-# naim-cli
+![Chainzano — NAIM CLI](docs/brand/cover.png)
 
-`naim-cli` is the command line program of NAIM. It also runs the control node, the node agent, and the MCP server.
+[Wiki](https://github.com/Chainzano/naim-cli/wiki) · [NAIM Core](https://github.com/Chainzano/naim-node) · [NAIM Web UI](https://github.com/Chainzano/naim-web-ui) · [Chainzano](https://chainzano.com/products/naim) · [LGPL v3](LICENSE)
+
+# NAIM CLI
+
+NAIM CLI runs the control service, connects compute nodes and serves the Model Context Protocol (MCP). You can inspect the available operations before you connect to a controller.
+
+```bash
+naim-cli --version
+naim-cli op list --module planes
+naim-cli op describe planes.list --output json
+```
 
 ## Build
 
-Build the SDK from the `naim-node` commit in the `commit` field of `library.lock.json`. Follow the build instructions in [naim-node](https://github.com/Chainzano/naim-node). From that repository, run:
+Use the core revision in [library.lock.json](library.lock.json). Build and pack the [Linux SDK](https://github.com/Chainzano/naim-node/wiki/Build-the-Linux-SDK) with the same compiler and architecture as the CLI.
+
+If you cloned both repositories into the same directory, run the following commands from `naim-cli`.
 
 ```bash
-cmake --build <naim-node build folder> --target naim-package
-scripts/release/pack-library.sh <naim-node build folder> <new SDK folder>
-```
-
-From this repository, build and test with the SDK folder. Use the same compiler version and architecture that the SDK uses.
-
-```bash
-scripts/build-with-library.sh <SDK folder>
+scripts/build-with-library.sh ../naim-node/build-sdk/packed
 ctest --test-dir build --output-on-failure
 ```
 
@@ -26,7 +31,7 @@ Set `NAIM_CLI_VERSION` to set the program version. The default is `0.3.0`.
 
 ## Installation grant
 
-The installer of a product gets its access keys with a grant. On the computer of the control node, this command makes the grant:
+Issue a short-lived grant on the control node so an installer can obtain its access keys.
 
 ```bash
 naim-cli access grant issue --db <database> --plan-fingerprint <SHA-256> --node-public-key <PEM file> --accounts <JSON file> --output <new file> --expires-in <300 to 3600>
@@ -36,13 +41,13 @@ The output file has the token of the grant, and only its owner can read the file
 
 ## Isolation of containers
 
-The containers of a plane need three AppArmor profiles in the kernel of the computer, and an agent that runs as a service needs two programs and a seccomp file. `naim-cli node install` writes these files and loads the profiles. Its text tells the state in the line `node_security`. With `--skip-systemctl`, or for a user service, the profiles are not loaded. Then this command does only this work:
+A plane uses three AppArmor profiles. The host service also needs two helper programs and a seccomp file. `naim-cli node install` writes the files and loads the profiles. Check the `node_security` output. For a user service or an installation with `--skip-systemctl`, load the profiles separately.
 
 ```bash
 sudo naim-cli node security
 ```
 
-An agent in a container has the programs and the seccomp file in its image, but the computer needs the profiles. Before the start of the agent, run the command with the root folder of the computer:
+The container image includes the helper programs and seccomp file. To install the profiles on the host, use a trusted image. This command grants access to the host filesystem.
 
 ```bash
 docker run --rm --network none --cap-add MAC_ADMIN --security-opt apparmor=unconfined \
