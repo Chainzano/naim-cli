@@ -1,7 +1,7 @@
 {
-  "commit": "",
+  "commit": "4d788586207f0a4c27d635f4f23abddb31ba850c",
   "images": {
-    "cuda": "",
-    "vulkan": ""
+    "cuda": "registry.example.org/naim/libnaim-dev@sha256:5bfa2884ee6d93b3378df554c3f52fc5effbfd9f21e22c426b6125aa1d8a9eed",
+    "vulkan": "registry.example.org/naim/libnaim-dev@sha256:a499a1de69d2455960d3e3175b8436ea14c100f0be6987489320df3e703ddf3d"
   }
 }
