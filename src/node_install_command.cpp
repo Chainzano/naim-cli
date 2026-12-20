@@ -58,8 +58,8 @@ NodeInstallCommand::NodeInstallCommand(CLI::App& module)
   command_->add_option("--state-root", state_root_,
                        "The folder for the database, the keys and the state");
   command_->add_option("--log-root", log_root_, "The folder for logs");
-  command_->add_option("--systemd-dir", systemd_dir_, "The folder for the services");
-  command_->add_flag("--skip-systemctl", skip_systemctl_, "Only write the files. Do not start the services or load the AppArmor profiles");
+  command_->add_option("--systemd-dir", systemd_dir_, "The folder for the services only. As root, the files for the isolation of containers go to the folders of the system. NAIM_INSTALL_ROOT moves all files");
+  command_->add_flag("--skip-systemctl", skip_systemctl_, "Only write the files");
 }
 
 template <typename Value>

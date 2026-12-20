@@ -13,7 +13,7 @@ NodeSecurityCommand::NodeSecurityCommand(CLI::App& module)
           "Write the files for the isolation of containers and load the AppArmor profiles")) {
   command_->subcommand_fallthrough(false);
   command_->add_option("--host-root", host_root_,
-                       "The root folder of the computer. In a container: its mount");
+                       "The root folder of the computer. In a container: its mount. NAIM_INSTALL_ROOT has no effect");
 }
 
 bool NodeSecurityCommand::Selected() const { return command_->parsed(); }

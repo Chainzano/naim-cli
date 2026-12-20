@@ -517,6 +517,10 @@ void TestNodeSecurity() {
   Expect(computer.Run({"node", "security", "--host-root", root}) == 2 &&
              computer.error.contains(root),
          "a missing root folder is accepted: " + computer.error);
+  std::filesystem::create_directories(root);
+  Expect(computer.Run({"node", "security", "--host-root", root}) == 1 &&
+             computer.error.contains("sys/module"),
+         "an unknown state of AppArmor is accepted: " + computer.error);
   const auto enabled = computer.folder / "host/sys/module/apparmor/parameters/enabled";
   std::filesystem::create_directories(enabled.parent_path());
   std::ofstream(enabled) << "N\n";

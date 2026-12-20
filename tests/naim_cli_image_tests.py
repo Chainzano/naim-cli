@@ -3,7 +3,9 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 IMAGE = sys.argv[1]
 SERVER = sys.argv[2] if len(sys.argv) > 2 else f"naim-cli-image-test-{os.getpid()}"
@@ -48,6 +50,25 @@ label = docker("image", "inspect", "--format",
 assert label == "rocksdb-v1", f"a rollback refuses this image: {label!r}"
 # Without a role the container shows the help and starts no server.
 assert "serve" in docker(*RUN, "--rm", IMAGE), "no help"
+
+# The files for the isolation of containers go to the mount of the computer. AppArmor is off in
+# this folder, so the kernel of the build host gets no profile.
+with tempfile.TemporaryDirectory() as folder:
+    computer = Path(folder)
+    enabled = computer / "sys/module/apparmor/parameters/enabled"
+    enabled.parent.mkdir(parents=True)
+    enabled.write_text("N\n")
+    # The files get the owner of the folder, so this test can remove them.
+    docker(*RUN, "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "--volume", f"{computer}:/host",
+           IMAGE, "node", "security", "--host-root", "/host")
+    for path, mode in (("usr/lib/naim/security/runtime-network.py", 0o755),
+                       ("usr/lib/naim/security/skill-runner-cgroup.py", 0o755),
+                       ("etc/naim/security/naim-skill-runner.seccomp.json", 0o644),
+                       ("etc/apparmor.d/naim-gpu-runtime", 0o644),
+                       ("etc/apparmor.d/naim-container-runtime", 0o644),
+                       ("etc/apparmor.d/naim-skill-runner", 0o644)):
+        file = computer / path
+        assert file.stat().st_size > 0 and file.stat().st_mode & 0o777 == mode, path
 
 try:
     docker(*RUN, "--detach", "--name", SERVER, IMAGE, "serve",
