@@ -30,7 +30,8 @@ fi
 context="$(mktemp -d "${build_dir}/cli-image-context.XXXXXX")"
 trap 'rm -rf -- "${context}"' EXIT
 artifacts="${context}/build/${target_os}/${target_arch}"
-mkdir -p "${artifacts}" "${context}/runtime/common" "${context}/scripts/security"
+mkdir -p "${artifacts}" "${context}/runtime/common" "${context}/scripts/security" "${context}/contracts"
+cp "${repo_root}/contracts/naim-contracts.json" "${context}/contracts/"
 cp -R "${repo_root}/runtime/common/skills" "${context}/runtime/common/"
 cp "${repo_root}/runtime/common/install-huggingface-client.sh" \
   "${repo_root}/runtime/common/hugging_face_auth.py" "${context}/runtime/common/"
