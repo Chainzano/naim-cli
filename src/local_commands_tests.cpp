@@ -303,7 +303,7 @@ void TestAccessGrant() {
          "other users can read the grant");
   const auto record =
       store.LoadActiveInstallationGrantByTokenHash(naim::ComputeSha256Hex(token));
-  Expect(record && record->id == grant.at("id"), "the token does not open the grant");
+  Expect(record && grant.at("id") == record->id, "the token does not open the grant");
   const auto events = store.LoadAuthAuditEvents();
   Expect(events.size() == 1 && events.front().event_type == "installation_grant.create" &&
              !events.front().detail_json.contains(token),
