@@ -38,8 +38,12 @@ class Computer final {
                ("naim-cli-local-" + std::to_string(getpid()))),
         db((folder / "controller.sqlite").string()) {
     std::filesystem::create_directories(folder);
+    // An installation must not write to the folders of this computer, also for root.
+    setenv("NAIM_INSTALL_ROOT", (folder / "root").c_str(), /*overwrite=*/1);
+    std::filesystem::create_directories(folder / "root");
   }
   ~Computer() {
+    unsetenv("NAIM_INSTALL_ROOT");
     std::error_code ignored;
     std::filesystem::remove_all(folder, ignored);
   }
@@ -459,6 +463,9 @@ void TestNodeInstall() {
                   "--mcp-allowed-hosts", "naim.example, 10.0.0.5", "--mcp-allowed-origins",
                   "https://app.example"}) == 0,
          "no installation: " + computer.error);
+  Expect(computer.out.contains("node_security=files written") &&
+             std::filesystem::exists(computer.folder / "root/etc/apparmor.d/naim-skill-runner"),
+         "the installation does not tell the state of the isolation files: " + computer.out);
   const auto config = Read(path("config.toml"));
   for (const auto* line : {"compose_mode = \"skip\"", "listen_port = 18399", "roles = \"compute\"",
                            "inventory_scan_interval_sec = 77",
@@ -504,6 +511,26 @@ void TestNodeInstall() {
          "an agent without a control node: " + computer.error);
 }
 
+void TestNodeSecurity() {
+  Computer computer;
+  const auto root = (computer.folder / "host").string();
+  Expect(computer.Run({"node", "security", "--host-root", root}) == 2 &&
+             computer.error.contains(root),
+         "a missing root folder is accepted: " + computer.error);
+  const auto enabled = computer.folder / "host/sys/module/apparmor/parameters/enabled";
+  std::filesystem::create_directories(enabled.parent_path());
+  std::ofstream(enabled) << "N\n";
+  Expect(Answer(computer, {"node", "security", "--host-root", root}).at("node_security") ==
+                 "apparmor_off" &&
+             std::filesystem::exists(computer.folder /
+                                     "host/usr/lib/naim/security/runtime-network.py"),
+         "no files for the isolation of containers");
+  std::ofstream(enabled) << "Y\n";
+  Expect(computer.Run({"node", "security", "--host-root", root}) == 1 &&
+             computer.error.contains("apparmor_parser"),
+         "AppArmor without its parser is accepted: " + computer.error);
+}
+
 void TestConnectorInstall() {
   Computer computer;
   const auto path = [&](const char* name) { return (computer.folder / name).string(); };
@@ -545,6 +572,7 @@ int local_commands_tests() {
   TestNodeStateHasNoToken();
   TestPlanOfUnchangedPlane();
   TestNodeInstall();
+  TestNodeSecurity();
   TestConnectorInstall();
   return 0;
 }

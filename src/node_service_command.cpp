@@ -29,8 +29,7 @@ bool NodeServiceCommand::Selected() const { return command_->parsed(); }
 LocalResult NodeServiceCommand::Run(const GlobalOptions& options) const {
   const launcher::InstallLayoutResolver layouts;
   const launcher::ProcessRunner programs;
-  const launcher::LauncherInstallService installation(layouts, programs,
-                                                      launcher::InstalledProgram::kNaimCli);
+  const launcher::LauncherInstallService installation(layouts, programs);
   const launcher::ServiceOptions folder{
       .systemd_dir = systemd_dir_.value_or(layouts.DefaultInstallLayout().systemd_dir.string())};
   LocalResult result{.answer = {{"action", action_}, {"services", nlohmann::json::array()}}};
