@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Builds the image of naim-cli: build-cli-image.sh <library> <build folder> <image tag>
+# Builds the image of naim-cli: build-cli-image.sh <SDK folder> <build folder> <image tag>
 #
-# <library> is a folder of fetch-library.sh: it has the files of the image that are
-# not the program. <build folder> is a folder of build-with-library.sh for this library.
+# <build folder> is the output of build-with-library.sh for this SDK.
 # NAIM_IMAGE_LABEL is one more label, <key>=<value>, of the two images.
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ $# != 3 ]]; then
-  echo "usage: build-cli-image.sh <library> <build folder> <image tag>" >&2
+  echo "usage: build-cli-image.sh <SDK folder> <build folder> <image tag>" >&2
   exit 1
 fi
 library="$(cd -- "$1" && pwd)"
 build_dir="$(cd -- "$2" && pwd)"
 image_tag="$3"
+bash "${repo_root}/scripts/check-library.sh" "${library}"
 share="${library}/share/naim"
 base_recipe="${share}/runtime/base/Dockerfile"
 if [[ ! -f "${base_recipe}" ]]; then

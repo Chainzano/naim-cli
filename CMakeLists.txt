@@ -4,8 +4,7 @@
 #   naim-cli        thin executable (main.cpp).
 #   naim-cli-tests  all src/*_tests.cpp.
 #
-# The library comes from its package image (naim/libnaim-dev) or from a build
-# folder of naim-node. See scripts/build-with-library.sh.
+# Build with the SDK from naim-node. See scripts/build-with-library.sh.
 cmake_minimum_required(VERSION 3.22)
 project(naim-cli LANGUAGES CXX)
 
@@ -62,18 +61,13 @@ if(BUILD_TESTING)
     set_tests_properties("${suite}" PROPERTIES TIMEOUT 120)
   endforeach()
 
-  # These tests start the program. mcp-stdio and node-record-script use files of
-  # the library package.
+  # These tests start the program. mcp-stdio uses files from the SDK.
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  get_filename_component(NAIM_LIBRARY_DIR "${NAIM_SHARE_DIR}/../../.." ABSOLUTE)
   add_test(NAME naim-cli-node COMMAND "${Python3_EXECUTABLE}" -I
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/naim_cli_node_tests.py" "$<TARGET_FILE:naim-cli>")
-  add_test(NAME node-record-script COMMAND "${Python3_EXECUTABLE}" -I
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/node_record_script_tests.py" "$<TARGET_FILE:naim-cli>"
-    "${NAIM_LIBRARY_DIR}/scripts/deploy/naim-node-record.py")
   add_test(NAME mcp-stdio COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/mcp/stdio_tests.py" --cli "$<TARGET_FILE:naim-cli>")
-  set_tests_properties(naim-cli-node node-record-script PROPERTIES TIMEOUT 180)
+  set_tests_properties(naim-cli-node PROPERTIES TIMEOUT 180)
   set_tests_properties(mcp-stdio PROPERTIES TIMEOUT 120
     ENVIRONMENT "NAIM_SHARE_DIR=${NAIM_SHARE_DIR}")
 endif()

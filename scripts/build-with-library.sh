@@ -1,27 +1,15 @@
 #!/usr/bin/env bash
 # Builds naim-cli and its tests against the library only.
 #
-#   build-with-library.sh <library> [build folder]
+#   build-with-library.sh <SDK folder> [build folder]
 #
-# <library> is a folder of fetch-library.sh, or a Linux build folder of naim-node.
-# From a build folder the script first makes the package in <library>/library-package.
 # NAIM_CLI_VERSION gives the version, NAIM_BUILD_JOBS the number of jobs.
-# check-library.sh has the variables for the expected library.
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-library="$(cd -- "${1:?usage: build-with-library.sh <library> [build folder]}" && pwd)"
+library="$(cd -- "${1:?usage: build-with-library.sh <SDK folder> [build folder]}" && pwd)"
 build_dir="${2:-${repo_root}/build}"
 
-if [[ -f "${library}/CMakeCache.txt" ]]; then
-  naim_node="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "${library}/CMakeCache.txt")"
-  cmake --build "${library}" --target naim-package
-  rm -rf -- "${library}/library-package"
-  NAIM_LIBRARY_ORIGIN=local bash "${naim_node}/scripts/release/pack-library.sh" \
-    "${library}" "${library}/library-package"
-  library="${library}/library-package"
-  echo "library package: ${library}"
-fi
 bash "${repo_root}/scripts/check-library.sh" "${library}"
 
 library_value() {
