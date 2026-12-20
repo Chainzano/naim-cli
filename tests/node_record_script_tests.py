@@ -1,4 +1,4 @@
-"""scripts/deploy/naim-node-record.py with a real control node of naim-cli."""
+"""The shared script naim-node-record.py with a real control node of naim-cli."""
 import pathlib
 import signal
 import socket
@@ -10,7 +10,7 @@ import time
 import urllib.request
 
 PROGRAM = sys.argv[1]
-SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "scripts/deploy/naim-node-record.py"
+SCRIPT = pathlib.Path(sys.argv[2])
 
 # "docker exec" of the container naim-controller, without a container.
 DOCKER = """#!/usr/bin/env python3

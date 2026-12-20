@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The official MCP client against a real controller and a real naim-cli.
+"""The official MCP client against a real naim-cli: its control node and its stdio server.
 
 Install the client first: npm ci --ignore-scripts
 """
@@ -10,19 +10,18 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from mcp_access_keys import ControllerFixture, issue_key
+from mcp_access_keys import control_node, issue_key
 
 CLIENT = Path(__file__).resolve().parent / "official_client.test.mjs"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--controller", required=True)
     parser.add_argument("--cli", required=True)
     parser.add_argument("--node", default="node")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="naim-mcp-client-") as work:
-        with ControllerFixture(options.controller, work) as controller:
+        with control_node(options.cli, work) as controller:
             manager_id, manager = issue_key(controller, "admin", planes="read", skills="manage")
             _, reader = issue_key(controller, "viewer", knowledge="read")
             setup = {"address": f"http://127.0.0.1:{controller.port}", "manager": manager,

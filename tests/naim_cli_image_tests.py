@@ -7,7 +7,7 @@ import time
 
 IMAGE = sys.argv[1]
 SERVER = sys.argv[2] if len(sys.argv) > 2 else f"naim-cli-image-test-{os.getpid()}"
-VULKAN = IMAGE.startswith("naim-vulkan/")
+VULKAN = IMAGE.endswith("-vulkan")
 # The default runtime of a build host can need a GPU.
 RUN = ("run", "--runtime=runc", "--network", "none")
 

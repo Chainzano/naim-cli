@@ -1,11 +1,18 @@
-"""Access keys for the MCP tests, on the controller of the API route tests."""
+"""The control node of naim-cli for the MCP tests, and its access keys.
+
+NAIM_SHARE_DIR is the folder share/naim of the library package.
+"""
 import json
-from pathlib import Path
+import os
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api_routes"))
+sys.path.insert(0, os.path.join(os.environ["NAIM_SHARE_DIR"], "tests"))
 
-from controller_fixture import ControllerFixture  # noqa: E402,F401
+from controller_fixture import ControllerFixture  # noqa: E402
+
+
+def control_node(program, work):
+    return ControllerFixture(program, work, init_command=("db", "init"))
 
 
 def issue_key(controller, owner, **permissions):

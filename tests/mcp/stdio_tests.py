@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A live process of `naim-cli mcp serve --stdio` next to a real controller."""
+"""A live process of `naim-cli mcp serve --stdio` next to a real control node."""
 import argparse
 import json
 from pathlib import Path
@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 
-from mcp_access_keys import ControllerFixture, issue_key
+from mcp_access_keys import control_node, issue_key
 
 META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {}}
@@ -108,11 +108,10 @@ def check_stopped_controller(binary, secret, folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--controller", required=True)
     parser.add_argument("--cli", required=True)
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="naim-mcp-stdio-") as work:
-        with ControllerFixture(options.controller, work) as controller:
+        with control_node(options.cli, work) as controller:
             _, secret = issue_key(controller, "admin", planes="read")
             program = Program(options.cli, f"http://127.0.0.1:{controller.port}", work)
             check_requests(program, secret)
