@@ -1,54 +1,50 @@
 #!/usr/bin/env bash
-# Builds the image of naim-cli from a configured build folder.
+# Builds the image of naim-cli: build-cli-image.sh <library> <build folder> <image tag>
+#
+# <library> is a folder of fetch-library.sh: it has the files of the image that are
+# not the program. <build folder> is a folder of build-with-library.sh for this library.
 set -euo pipefail
 
-script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-repo_root="$(cd -- "${script_dir}/.." && pwd)"
-source "${script_dir}/build-context.sh"
-
-if [[ $# != 1 ]]; then
-  echo "usage: $0 <image tag>" >&2
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ $# != 3 ]]; then
+  echo "usage: build-cli-image.sh <library> <build folder> <image tag>" >&2
   exit 1
 fi
-image_tag="$1"
-
-read -r target_os target_arch < <(naim_detect_host_target "${script_dir}")
-build_dir="$("${script_dir}/print-build-dir.sh" "${target_os}" "${target_arch}")"
-base_recipe="${build_dir}/generated/runtime/base/Dockerfile"
-if [[ "${target_os}" != linux || ! -f "${base_recipe}" ]]; then
-  echo "error: ${build_dir} is not a complete Linux build folder; run scripts/build-target.sh first" >&2
+library="$(cd -- "$1" && pwd)"
+build_dir="$(cd -- "$2" && pwd)"
+image_tag="$3"
+share="${library}/share/naim"
+base_recipe="${share}/runtime/base/Dockerfile"
+if [[ ! -f "${base_recipe}" ]]; then
+  echo "error: ${library} has no recipe of the base image. The library must have a GPU backend" >&2
   exit 1
 fi
-
-# CI can set "auto". The generator then selects the number of jobs.
-build_args=(--build "${build_dir}" --target naim-cli)
-if [[ "${NAIM_BUILD_JOBS:-}" =~ ^[1-9][0-9]*$ ]]; then
-  build_args+=(--parallel "${NAIM_BUILD_JOBS}")
-fi
-"$("${script_dir}/find-cmake.sh")" "${build_args[@]}"
+case "$(uname -m)" in
+  x86_64) arch=x64 ;;
+  aarch64) arch=arm64 ;;
+  *) echo "error: there is no image for $(uname -m)" >&2; exit 1 ;;
+esac
+library_commit="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["commit"])' "${library}/library.json")"
 
 context="$(mktemp -d "${build_dir}/cli-image-context.XXXXXX")"
 trap 'rm -rf -- "${context}"' EXIT
-artifacts="${context}/build/${target_os}/${target_arch}"
-mkdir -p "${artifacts}" "${context}/runtime/common" "${context}/scripts/security" "${context}/contracts"
-cp "${repo_root}/contracts/naim-contracts.json" "${context}/contracts/"
-cp -R "${repo_root}/runtime/common/skills" "${context}/runtime/common/"
-cp "${repo_root}/runtime/common/install-huggingface-client.sh" \
-  "${repo_root}/runtime/common/hugging_face_auth.py" "${context}/runtime/common/"
-cp "${repo_root}/scripts/naim-runtime-network.py" \
-  "${repo_root}/scripts/naim-skill-runner-cgroup.py" "${context}/scripts/"
-cp "${repo_root}/scripts/security/naim-skill-runner.seccomp.json" "${context}/scripts/security/"
-bash "${script_dir}/stage-native-executable.sh" "${build_dir}/naim-cli" "${artifacts}/naim-cli"
-bash "${script_dir}/stage-unicode-runtime.sh" "${artifacts}/runtime-libs" "${build_dir}/naim-cli"
+artifacts="${context}/build/linux/${arch}"
+mkdir -p "${artifacts}" "${context}/contracts"
+cp -R "${share}/runtime" "${share}/scripts" "${context}/"
+cp "${share}/naim-contracts.json" "${context}/contracts/"
+bash "${share}/scripts/stage-native-executable.sh" "${build_dir}/naim-cli" "${artifacts}/naim-cli"
+bash "${share}/scripts/stage-unicode-runtime.sh" "${artifacts}/runtime-libs" "${build_dir}/naim-cli"
 
 # The base image has its own tag, so two builds on one host do not mix.
 base_tag="${image_tag}-base"
 docker build -f "${base_recipe}" -t "${base_tag}" "${context}"
-docker build -f "${repo_root}/runtime/naim-cli/Dockerfile" \
+# The release writes the commit of the library into its manifest.
+docker build -f "${repo_root}/Dockerfile" \
   --build-arg "BASE_IMAGE=${base_tag}" \
-  --build-arg "NAIM_RUNTIME_BACKEND=$(<"${build_dir}/naim-runtime-backend.txt")" \
-  --build-arg "NAIM_ARTIFACT_OS=${target_os}" \
-  --build-arg "NAIM_ARTIFACT_ARCH=${target_arch}" \
+  --build-arg "NAIM_RUNTIME_BACKEND=$(<"${share}/naim-runtime-backend.txt")" \
+  --build-arg "NAIM_ARTIFACT_OS=linux" \
+  --build-arg "NAIM_ARTIFACT_ARCH=${arch}" \
+  --label "com.naim.library-sha=${library_commit}" \
   -t "${image_tag}" "${context}"
 docker image rm "${base_tag}" >/dev/null
 echo "image ready: ${image_tag}"
