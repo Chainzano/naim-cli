@@ -4,10 +4,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "naim/cli/cli_app.h"
@@ -79,6 +81,11 @@ nlohmann::json Answer(Computer& computer, std::vector<std::string> arguments) {
   const int code = computer.Run(arguments);
   Expect(code == 0, arguments.back() + " fails: " + computer.error);
   return nlohmann::json::parse(computer.out);
+}
+
+std::string Read(const std::filesystem::path& path) {
+  std::ifstream file(path);
+  return {std::istreambuf_iterator<char>(file), {}};
 }
 
 void TestJsonAnswers() {
@@ -223,6 +230,89 @@ void TestAccessKey() {
   }
 }
 
+void TestAccessGrant() {
+  Computer computer;
+  const auto path = [&](const char* name) { return (computer.folder / name).string(); };
+  const auto make_key = "openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out '" +
+                        path("node.key") + "' 2>/dev/null && openssl pkey -in '" +
+                        path("node.key") + "' -pubout -out '" + path("node.pub") + "'";
+  Expect(std::system(make_key.c_str()) == 0, "openssl makes no key");
+  const auto accounts = computer.Write(
+      "accounts.json",
+      R"([{"name": "product-runtime", "plane_name": "product", "scopes": ["plane:access"]}])");
+  const auto output = path("install/grant.json");
+  const std::string plan(64, 'a');
+  // Runs the command with good values, except for the changes.
+  const auto issue = [&](const std::map<std::string, std::string>& changes) {
+    std::map<std::string, std::string> options{{"--db", computer.db},
+                                               {"--plan-fingerprint", plan},
+                                               {"--node-public-key", path("node.pub")},
+                                               {"--accounts", accounts},
+                                               {"--output", output},
+                                               {"--expires-in", "600"}};
+    for (const auto& [name, value] : changes) {
+      options[name] = value;
+    }
+    std::vector<std::string> arguments{"access", "grant", "issue"};
+    for (const auto& [name, value] : options) {
+      arguments.insert(arguments.end(), {name, value});
+    }
+    return computer.Run(arguments);
+  };
+  Expect(issue({}) == 2 && !std::filesystem::exists(computer.db), "the command makes a database");
+  Expect(computer.Run({"db", "init", "--db", computer.db}) == 0, "no database: " + computer.error);
+  naim::ControllerStore store(computer.db);
+
+  const auto no_accounts = computer.Write("no-accounts.json", "[]");
+  const auto wrong_scope =
+      computer.Write("wrong-scope.json", R"([{"name": "product-runtime", "scopes": ["root:all"]}])");
+  const std::vector<std::pair<std::string, std::string>> wrong_options{
+      {"--plan-fingerprint", std::string(64, 'A')},
+      {"--plan-fingerprint", std::string(63, 'a')},
+      {"--node-public-key", accounts},
+      {"--node-public-key", path("no.pub")},
+      {"--accounts", path("node.pub")},
+      {"--accounts", no_accounts},
+      {"--accounts", wrong_scope},
+      {"--expires-in", "299"},
+      {"--expires-in", "3601"},
+  };
+  for (const auto& [name, value] : wrong_options) {
+    Expect(issue({{name, value}}) == 2 && !std::filesystem::exists(output),
+           "a wrong value is accepted: " + name + " " + value);
+  }
+  Expect(store.LoadInstallationGrants(true).empty(), "a wrong command makes a grant");
+
+  Expect(issue({}) == 0, "no grant: " + computer.error);
+  const auto answer = nlohmann::json::parse(computer.out);
+  const auto text = Read(output);
+  const auto grant = nlohmann::json::parse(text);
+  const auto token = grant.at("token").get<std::string>();
+  Expect(answer == nlohmann::json({{"id", grant.at("id")},
+                                   {"output", output},
+                                   {"expires_at", grant.at("expires_at")},
+                                   {"status", "created"}}),
+         "wrong answer of access grant issue: " + computer.out);
+  Expect(grant.at("schema") == "naim.installation-grant.v1" &&
+             grant.at("plan_fingerprint") == plan && grant.at("token_visible_once") == true &&
+             grant.at("node_key_fingerprint") == naim::ComputeSha256Hex(Read(path("node.pub"))) &&
+             grant.at("accounts").at(0).at("plane_name") == "product",
+         "wrong file of the grant");
+  Expect(std::filesystem::status(output).permissions() ==
+             (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write),
+         "other users can read the grant");
+  const auto record =
+      store.LoadActiveInstallationGrantByTokenHash(naim::ComputeSha256Hex(token));
+  Expect(record && record->id == grant.at("id"), "the token does not open the grant");
+  const auto events = store.LoadAuthAuditEvents();
+  Expect(events.size() == 1 && events.front().event_type == "installation_grant.create" &&
+             !events.front().detail_json.contains(token),
+         "wrong audit log of the grant");
+
+  Expect(issue({}) == 2 && Read(output) == text && store.LoadInstallationGrants(true).size() == 1,
+         "the command replaces a file: " + computer.error);
+}
+
 void TestNodeReleaseQueue() {
   Computer computer;
   Expect(computer.Run({"db", "init", "--db", computer.db}) == 0, "no database: " + computer.error);
@@ -339,11 +429,6 @@ void TestNodeState() {
          "an empty key is accepted: " + computer.error);
 }
 
-std::string Read(const std::filesystem::path& path) {
-  std::ifstream file(path);
-  return {std::istreambuf_iterator<char>(file), {}};
-}
-
 void TestNodeInstall() {
   Computer computer;
   const auto path = [&](const char* name) { return (computer.folder / name).string(); };
@@ -453,6 +538,7 @@ int local_commands_tests() {
   TestJsonAnswers();
   TestFirstAdministrator();
   TestAccessKey();
+  TestAccessGrant();
   TestNodeReleaseQueue();
   TestNodeConnect();
   TestNodeState();

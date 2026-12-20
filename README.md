@@ -24,6 +24,16 @@ scripts/build-with-library.sh /tmp/library
 
 The version is `0.3.<commits of this repository>`. The releases of `naim-node` had `0.2.<commits>`.
 
+## Installation grant
+
+The installer of a product gets its access keys with a grant. On the computer of the control node, this command makes the grant:
+
+```bash
+naim-cli access grant issue --db <database> --plan-fingerprint <SHA-256> --node-public-key <PEM file> --accounts <JSON file> --output <new file> --expires-in <300 to 3600>
+```
+
+The output file has the token of the grant, and only its owner can read the file. The command does not replace a file that exists. Without `--expires-in`, the grant is valid for 3600 seconds.
+
 ## Shared scripts
 
 The scripts for SSH, the plan, the deployment lock, the update of main, the nodes, the rollback and the retention are in the package. Their source is `naim-node`; this repository has no copy. The workflows unpack them into `library/`, which Git ignores. To change a shared script, change it in `naim-node`, release the library, then move the pin.
