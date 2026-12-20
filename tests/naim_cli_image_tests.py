@@ -42,6 +42,10 @@ def wait_until_healthy():
 
 
 assert docker(*RUN, "--rm", IMAGE, "--version"), "no version"
+# The restore of a control node refuses an image without this label.
+label = docker("image", "inspect", "--format",
+               '{{index .Config.Labels "com.naim.canonical-skills-format"}}', IMAGE)
+assert label == "rocksdb-v1", f"a rollback refuses this image: {label!r}"
 # Without a role the container shows the help and starts no server.
 assert "serve" in docker(*RUN, "--rm", IMAGE), "no help"
 
