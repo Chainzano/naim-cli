@@ -39,10 +39,13 @@ with tempfile.TemporaryDirectory(prefix="naim-cli-node-") as folder:
     docker.parent.mkdir()
     docker.write_text("#!/bin/sh\nexit 1\n")
     docker.chmod(0o755)
+    (root / "computer").mkdir()
     peer_port = free_port()
     environment = {
         "PATH": f"{docker.parent}:/usr/sbin:/usr/bin:/sbin:/bin",
         "HOME": folder,
+        # The installation must not write to the folders of this computer, also for root.
+        "NAIM_INSTALL_ROOT": str(root / "computer"),
         "NAIM_HOSTD_PEER_PORT": str(peer_port),
         "NAIM_HOSTD_PEER_BIND_ADDRESS": "127.0.0.1",
         "NAIM_HOSTD_DISCOVERY_MODE": "off",

@@ -43,9 +43,6 @@ controller::ControlNodeSettings ControlServer::Settings(
   const controller::ControlNodeSettingsLoader loader(environment);
   auto settings = loader.Load();
   settings.control.telemetry = loader.Telemetry();
-  // The dashboard shows this address. It must not name a Skills Factory that
-  // this server does not use.
-  settings.control.upstreams.skills_factory = options.skills_factory_upstream.value_or("");
   return settings;
 }
 

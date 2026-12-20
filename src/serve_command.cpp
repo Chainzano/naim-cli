@@ -19,8 +19,6 @@ ServeCommand::ServeCommand(CLI::App& app)
   command_->add_option("--listen-port", node_.listen_port)->capture_default_str();
   command_->add_option("--internal-listen-host", node_.internal_listen_host,
                        "A second address, for the containers of this node");
-  command_->add_option("--skills-factory-upstream", node_.skills_factory_upstream,
-                       "A Skills Factory in another process. Default: in this process");
 }
 
 bool ServeCommand::Selected() const { return command_->parsed(); }

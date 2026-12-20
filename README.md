@@ -34,6 +34,23 @@ naim-cli access grant issue --db <database> --plan-fingerprint <SHA-256> --node-
 
 The output file has the token of the grant, and only its owner can read the file. The command does not replace a file that exists. Without `--expires-in`, the grant is valid for 3600 seconds.
 
+## Isolation of containers
+
+The containers of a plane need three AppArmor profiles in the kernel of the computer, and an agent that runs as a service needs two programs and a seccomp file. `naim-cli node install` writes these files and loads the profiles. Its text tells the state in the line `node_security`. With `--skip-systemctl`, or for a user service, the profiles are not loaded. Then this command does only this work:
+
+```bash
+sudo naim-cli node security
+```
+
+An agent in a container has the programs and the seccomp file in its image, but the computer needs the profiles. Before the start of the agent, run the command with the root folder of the computer:
+
+```bash
+docker run --rm --network none --cap-add MAC_ADMIN --security-opt apparmor=unconfined \
+  --volume /:/host <image of naim-cli> node security --host-root /host
+```
+
+The command uses the `apparmor_parser` of the computer. If AppArmor is off (`/sys/module/apparmor/parameters/enabled` is not `Y`), it only writes the files. Run it again after each update: it replaces the files and the profiles. `node service uninstall` keeps them, because other containers can use the profiles.
+
 ## Shared scripts
 
 The scripts for SSH, the plan, the deployment lock, the update of main, the nodes, the rollback and the retention are in the package. Their source is `naim-node`; this repository has no copy. The workflows unpack them into `library/`, which Git ignores. To change a shared script, change it in `naim-node`, release the library, then move the pin.

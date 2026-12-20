@@ -17,6 +17,7 @@
 #include "naim/cli/node_release_queue_command.h"
 #include "naim/cli/node_restore_command.h"
 #include "naim/cli/node_run_command.h"
+#include "naim/cli/node_security_command.h"
 #include "naim/cli/node_service_command.h"
 #include "naim/cli/node_state_command.h"
 #include "naim/cli/output_to_error.h"
@@ -39,6 +40,7 @@ LocalCommands::LocalCommands(CLI::App& app) {
   commands_.push_back(std::make_unique<AccessGrantCommand>(grants));
   commands_.push_back(std::make_unique<NodeInstallCommand>(nodes));
   commands_.push_back(std::make_unique<NodeRunCommand>(nodes));
+  commands_.push_back(std::make_unique<NodeSecurityCommand>(nodes));
   commands_.push_back(std::make_unique<NodeServiceCommand>(nodes));
   commands_.push_back(std::make_unique<NodeConnectCommand>(nodes));
   commands_.push_back(std::make_unique<NodeDoctorCommand>(nodes));

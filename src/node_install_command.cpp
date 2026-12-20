@@ -58,7 +58,7 @@ NodeInstallCommand::NodeInstallCommand(CLI::App& module)
   command_->add_option("--state-root", state_root_,
                        "The folder for the database, the keys and the state");
   command_->add_option("--log-root", log_root_, "The folder for logs");
-  command_->add_option("--systemd-dir", systemd_dir_, "The folder for the services");
+  command_->add_option("--systemd-dir", systemd_dir_, "The folder for the services only. As root, the files for the isolation of containers go to the folders of the system. NAIM_INSTALL_ROOT moves all files");
   command_->add_flag("--skip-systemctl", skip_systemctl_, "Only write the files");
 }
 
@@ -75,12 +75,10 @@ bool NodeInstallCommand::Selected() const { return command_->parsed(); }
 LocalResult NodeInstallCommand::Run(const GlobalOptions& options) const {
   const launcher::InstallLayoutResolver layouts;
   const launcher::ProcessRunner programs;
-  const launcher::LauncherInstallService installation(layouts, programs,
-                                                      launcher::InstalledProgram::kNaimCli);
+  const launcher::LauncherInstallService installation(layouts, programs);
   const auto result =
       launcher::NodeInstallService(installation, launcher::GeneratedConfigLoader(layouts))
           .Install(InstallOptions(options));
-  constexpr auto kProgram = launcher::InstalledProgram::kNaimCli;
   nlohmann::json answer{{"service", result.service}, {"status_command", result.status_command}};
   for (const auto& [name, value] :
        {std::pair{"node", result.node_name},
@@ -88,12 +86,15 @@ LocalResult NodeInstallCommand::Run(const GlobalOptions& options) const {
         std::pair{"controller_internal_url", result.controller_internal_url},
         std::pair{"agent_public_key", result.agent_public_key.string()},
         std::pair{"registration_command",
-                  launcher::InstallResultText::RegistrationCommand(result, kProgram)}}) {
+                  launcher::InstallResultText::RegistrationCommand(result)}}) {
     if (!value.empty()) {
       answer[name] = value;
     }
   }
-  return {.answer = std::move(answer), .text = launcher::InstallResultText::Of(result, kProgram)};
+  if (result.security) {
+    answer["node_security"] = launcher::InstallResultText::Name(*result.security);
+  }
+  return {.answer = std::move(answer), .text = launcher::InstallResultText::Of(result)};
 }
 
 launcher::NodeInstallOptions NodeInstallCommand::InstallOptions(

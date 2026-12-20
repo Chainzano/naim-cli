@@ -1,7 +1,7 @@
 {
-  "commit": "bf495f35444a5185e0675d4678726b37fef72ce6",
+  "commit": "cb5d1ff25b34f576d581af3d8dc815830bb6bce9",
   "images": {
-    "cuda": "registry.example.org/naim/libnaim-dev@sha256:a47b5c38a68464efc13e8f44ebc6df32a9adc24caf7190eb445656efefcd4891",
-    "vulkan": "registry.example.org/naim/libnaim-dev@sha256:e89c4ef2ed934bf949113f19fc3cb0398fd3892ef25302e750b473c7f2eaae0c"
+    "cuda": "registry.example.org/naim/libnaim-dev@sha256:3ee9d1cfe4dab180062a482d7e04c22e99845f7ba486414111a0430502e130c5",
+    "vulkan": "registry.example.org/naim/libnaim-dev@sha256:19cc8921830a02559481a08854c1a2e1e20bd53432c486a2ab1d30da317c0416"
   }
 }
