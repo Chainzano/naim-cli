@@ -3,6 +3,7 @@
 #
 # <library> is a folder of fetch-library.sh: it has the files of the image that are
 # not the program. <build folder> is a folder of build-with-library.sh for this library.
+# NAIM_IMAGE_LABEL is one more label, <key>=<value>, of the two images.
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,14 +38,16 @@ bash "${share}/scripts/stage-unicode-runtime.sh" "${artifacts}/runtime-libs" "${
 
 # The base image has its own tag, so two builds on one host do not mix.
 base_tag="${image_tag}-base"
-docker build -f "${base_recipe}" -t "${base_tag}" "${context}"
+labels=()
+[[ -z "${NAIM_IMAGE_LABEL:-}" ]] || labels=(--label "${NAIM_IMAGE_LABEL}")
+docker build -f "${base_recipe}" "${labels[@]}" -t "${base_tag}" "${context}"
 # The release writes the commit of the library into its manifest.
 docker build -f "${repo_root}/Dockerfile" \
   --build-arg "BASE_IMAGE=${base_tag}" \
   --build-arg "NAIM_RUNTIME_BACKEND=$(<"${share}/naim-runtime-backend.txt")" \
   --build-arg "NAIM_ARTIFACT_OS=linux" \
   --build-arg "NAIM_ARTIFACT_ARCH=${arch}" \
-  --label "com.naim.library-sha=${library_commit}" \
+  --label "com.naim.library-sha=${library_commit}" "${labels[@]}" \
   -t "${image_tag}" "${context}"
 docker image rm "${base_tag}" >/dev/null
 echo "image ready: ${image_tag}"
