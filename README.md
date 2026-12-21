@@ -1,6 +1,6 @@
 ![Chainzano — NAIM CLI](docs/brand/cover.png)
 
-[Wiki](https://github.com/Chainzano/naim-cli/wiki) · [NAIM Core](https://github.com/Chainzano/naim-node) · [NAIM Web UI](https://github.com/Chainzano/naim-web-ui) · [Chainzano](https://chainzano.com/products/naim) · [LGPL v3](LICENSE)
+[Wiki](https://github.com/Chainzano/naim-cli/wiki) · [NAIM Core](https://github.com/Chainzano/naim-core) · [NAIM Web UI](https://github.com/Chainzano/naim-web-ui) · [Chainzano](https://chainzano.com/products/naim) · [LGPL v3](LICENSE)
 
 # NAIM CLI
 
@@ -14,12 +14,12 @@ naim-cli op describe planes.list --output json
 
 ## Build
 
-Use the core revision in [library.lock.json](library.lock.json). Build and pack the [Linux SDK](https://github.com/Chainzano/naim-node/wiki/Build-the-Linux-SDK) with the same compiler and architecture as the CLI.
+Use the core revision in [library.lock.json](library.lock.json). Build and pack the [Linux SDK](https://github.com/Chainzano/naim-core/wiki/Build-the-Linux-SDK) with the same compiler and architecture as the CLI.
 
 If you cloned both repositories into the same directory, run the following commands from `naim-cli`.
 
 ```bash
-scripts/build-with-library.sh ../naim-node/build-sdk/packed
+scripts/build-with-library.sh ../naim-core/build-sdk/packed
 ctest --test-dir build --output-on-failure
 ```
 
