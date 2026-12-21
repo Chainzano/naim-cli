@@ -18,6 +18,8 @@ ChatCommand::ChatCommand(CLI::App& module)
   command_->add_option("text", text_,
                        "The question. Without it, each line of the input is a question");
   command_->add_option("--model", model_, "One model of a plane with more than one model");
+  command_->add_option("--language", language_,
+                       "The preferred language of the answer, for example en");
   command_->footer("Operation: chat.stream");
 }
 
@@ -47,6 +49,9 @@ ExitCode ChatCommand::Ask(const CommandContext& context, const std::string& ques
   if (model_) {
     body["model"] = *model_;
   }
+  if (language_) {
+    body["preferred_language"] = *language_;
+  }
   const Interrupt interrupt;
   ChatAnswer answer(context.json, context.out);
   const auto response = context.client.Stream(
@@ -55,15 +60,18 @@ ExitCode ChatCommand::Ask(const CommandContext& context, const std::string& ques
        .body = body,
        .subject_id = context.subject},
       answer);
-  if (!Interrupt::Requested() && (!response.Succeeded() || !response.body.empty())) {
+  if (!response.Succeeded() && !Interrupt::Requested()) {
     return context.answer.Write(response);
   }
-  if (!context.json) {
+  if (!context.json && !answer.Text().empty()) {
     context.out << std::endl;
   }
-  if (!answer.Error().empty()) {
-    context.error << "error: " << answer.Error() << "\n";
-    return ExitCode::kRefused;
+  if (Interrupt::Requested()) {
+    messages.erase(messages.size() - 1);
+    return ExitCode::kDone;
+  }
+  if (const auto code = answer.Finish(context.error); code != ExitCode::kDone) {
+    return code;
   }
   messages.push_back({{"role", "assistant"}, {"content", answer.Text()}});
   return ExitCode::kDone;

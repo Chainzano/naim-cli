@@ -68,6 +68,8 @@ if(BUILD_TESTING)
   add_test(NAME mcp-stdio COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/mcp/stdio_tests.py" --cli "$<TARGET_FILE:naim-cli>")
   set_tests_properties(naim-cli-node PROPERTIES TIMEOUT 180)
-  set_tests_properties(mcp-stdio PROPERTIES TIMEOUT 120
+  add_test(NAME session-parity COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/session_parity.py" "$<TARGET_FILE:naim-cli>")
+  set_tests_properties(mcp-stdio session-parity PROPERTIES TIMEOUT 120
     ENVIRONMENT "NAIM_SHARE_DIR=${NAIM_SHARE_DIR}")
 endif()

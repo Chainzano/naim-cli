@@ -112,8 +112,9 @@ ExitCode CliApp::Call(const OperationCall& call, const GlobalOptions& options) c
     }
     EventWriter events(out_);
     const auto response = client.Stream(request, events);
-    return response.Succeeded() && response.body.empty() ? ExitCode::kDone
-                                                         : answer.Write(response);
+    const auto expected = call.operation.name == "chat.stream" ? EventWriter::End::kChatResult
+                                                               : EventWriter::End::kTransport;
+    return response.Succeeded() ? events.Finish(error_, expected) : answer.Write(response);
   } catch (const ClientRequestError&) {
     throw;
   } catch (const std::exception& error) {

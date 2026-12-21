@@ -3,6 +3,7 @@
 #include <iosfwd>
 #include <string>
 
+#include "naim/cli/event_writer.h"
 #include "naim/client/event_handler.h"
 
 namespace naim::cli {
@@ -11,20 +12,22 @@ namespace naim::cli {
 class ChatAnswer final : public client::EventHandler {
  public:
   // json: write each event as a line of JSON. Without it, only the text.
-  ChatAnswer(bool json, std::ostream& out) : json_(json), out_(out) {}
+  ChatAnswer(bool json, std::ostream& out) : json_(json), out_(out), events_(out, json) {}
 
   bool OnEvent(const client::ServerEvent& event) override;
   bool KeepWaiting() override;
 
   const std::string& Text() const { return text_; }
-  // The cause if the plane could not answer.
-  const std::string& Error() const { return error_; }
+  ExitCode Finish(std::ostream& error) const {
+    return events_.Finish(error, EventWriter::End::kChatAnswer);
+  }
 
  private:
   bool json_;
   std::ostream& out_;
+  EventWriter events_;
   std::string text_;
-  std::string error_;
+  std::string public_text_;
 };
 
 }  // namespace naim::cli
