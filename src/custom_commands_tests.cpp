@@ -347,12 +347,14 @@ void TestChat() {
   controller.answers[route] = [&](const json& body) {
     const auto count = std::to_string(body.at("messages").size());
     return std::pair(200, event("delta", {{"delta", "answer\n"}}) +
-                              event("delta", {{"delta", "\u001b" + count}}) + done);
+                              event("delta", {{"delta", "\u001b" + count}}) +
+                              event("complete", {{"completion_status", "completed"}}) + done);
   };
-  auto result = controller.Run({"chat", "ask", "a", "one", "--model", "m"});
+  auto result = controller.Run({"chat", "ask", "a", "one", "--model", "m", "--language", "uk"});
   const json one{{"role", "user"}, {"content", "one"}};
   Expect(result.code == 0 && result.out == "answer\n 1\n" &&
-             *controller.BodyOf(route) == json{{"messages", {one}}, {"model", "m"}},
+             *controller.BodyOf(route) ==
+                 json{{"messages", {one}}, {"model", "m"}, {"preferred_language", "uk"}},
          "wrong answer: " + result.out + result.error);
   result = controller.Run({"chat", "ask", "a"}, "one\n\ntwo\n");
   Expect(result.code == 0 && controller.requests.size() == 2 &&
@@ -374,6 +376,55 @@ void TestChat() {
     result = controller.Run({"chat", "ask", "a", "one", "--output", output});
     Expect(result.code == 1 && result.error.contains("too slow"), "the error is lost");
   }
+  controller.answers[route] = [&](const json&) {
+    return std::pair(200, event("delta", {{"delta", "part"}}) + done);
+  };
+  result = controller.Run({"chat", "ask", "a", "one"});
+  Expect(result.code == 3 && result.out == "part\n" &&
+             result.error.contains("before a completion event"),
+         "a transport end marker was accepted without a completed chat reply");
+  controller.answers[route] = [&](const json&) {
+    return std::pair(200, event("delta", {{"delta", "part"}}) +
+                              event("complete", {{"completion_status", "incomplete_due_to_limits"},
+                                                 {"stop_reason", "max_continuations_reached"}}) + done);
+  };
+  result = controller.Run({"chat", "ask", "a"}, "one\ntwo\n");
+  Expect(result.code == 3 && result.out == "part\n" && controller.requests.size() == 1 &&
+             result.error.contains("max_continuations_reached"),
+         "an incomplete chat answer entered the conversation history");
+  controller.answers[route] = [&](const json& body) {
+    const auto count = body.at("messages").size();
+    if (count > 1) {
+      Expect(body.at("messages").at(1).at("content") == "public answer",
+             "the public response did not enter the conversation history");
+    }
+    return std::pair(200, event("response.delta", {{"delta", "wrong attempt"}}) +
+                              event("response.reset", {{"text", ""}}) +
+                              event("response.delta", {{"delta", "public answer"}}) +
+                              event("response.completed", {{"completion_status", "completed"},
+                                                           {"text", "public answer"}}) + done);
+  };
+  result = controller.Run({"chat", "ask", "a"}, "one\ntwo\n");
+  Expect(result.code == 0 && result.out == "public answer\npublic answer\n" &&
+             controller.requests.size() == 2,
+         "the terminal text differs from the completed public response");
+  controller.answers[route] = [&](const json&) {
+    return std::pair(200, event("response.delta", {{"delta", "partial"}}) +
+                              event("response.failed", {{"error", {{"code", "response_budget"}}}}) +
+                              done);
+  };
+  result = controller.Run({"chat", "ask", "a", "one"});
+  Expect(result.code == 1 && result.out == "partial\n" && result.error.contains("response_budget"),
+         "the public response failure or partial text was lost");
+
+  controller.answers[route] = [&](const json&) {
+    return std::pair(200, event("response.tool_required", {{"completion_status", "tool_required"}}) +
+                              done);
+  };
+  result = controller.Run({"chat", "ask", "a", "one"});
+  Expect(result.code == 3 && result.error.contains("requires a client tool"),
+         "an application tool request was accepted as an answer");
+
   controller.On(route, {{"message", "no plane"}}, 404);
   result = controller.Run({"chat", "ask", "a"}, "one\ntwo\n");
   Expect(result.code == 1 && result.error.contains("no plane") && controller.requests.size() == 1,
@@ -388,8 +439,10 @@ void TestChat() {
   };
   Expect(controller.Run({"chat", "ask", "a", "one"}).code == 3, "a stopped answer is complete");
   Expect(controller.Run({"chat", "ask", "a"}, "one\ntwo\n").code == 0 &&
-             controller.requests.size() == 2,
-         "a stopped answer ends the conversation");
+             controller.requests.size() == 2 &&
+             controller.requests.back().second.at("messages") ==
+                 json::array({{{"role", "user"}, {"content", "two"}}}),
+         "an interrupted request entered the conversation history");
 }
 
 void TestUpload() {

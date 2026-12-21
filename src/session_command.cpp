@@ -15,7 +15,7 @@ namespace naim::cli {
 
 SessionCommand::SessionCommand(CLI::App& app) {
   login_ = app.add_subcommand(
-      "login", "Sign in with an SSH key of your account. Add the public key in the Web UI before");
+      "login", "Sign in with an SSH key. Add the public key to your account before you sign in");
   login_->subcommand_fallthrough(false);
   login_->add_option("username", username_, "The name of the account")->required();
   login_->add_option("--ssh-key", ssh_key_,

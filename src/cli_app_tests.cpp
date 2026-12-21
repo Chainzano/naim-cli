@@ -219,7 +219,7 @@ void TestStream() {
   const std::vector<std::string> command{
       "op", "run", "office.stream", "--args", R"({"id":"a"})", "--controller", server.Address()};
   const auto complete = Run(command);
-  Expect(complete.code == 0 &&
+  Expect(complete.code == 1 && complete.error.contains("stream failure") &&
              complete.out == "{\"data\":{\"a\":1},\"event\":\"office.state\",\"id\":\"7\"}\n"
                              "{\"data\":\"x\",\"event\":\"office.error\",\"id\":\"7\"}\n",
          "wrong events: " + complete.out + complete.error);
@@ -229,6 +229,42 @@ void TestStream() {
   server.type = "application/json";
   server.body = R"({"message":"no plane"})";
   Expect(Run(command).code == 1, "a refusal is a stream");
+
+  server.status = 200;
+  server.body = "{}";
+  const auto wrong_type = Run(command);
+  Expect(wrong_type.code == 3 && wrong_type.error.contains("did not return an event stream"),
+         "a successful HTTP response without events is a complete stream");
+
+  const std::vector<std::string> chat{
+      "op", "run", "chat.stream", "--args", R"({"id":"a","body":{"messages":[]}})",
+      "--controller", server.Address()};
+  server.type = "text/event-stream";
+  const std::string done = "event: done\ndata: [DONE]\n\n";
+  server.body = "event: complete\ndata: {\"completion_status\":\"completed\"}\n\n" + done;
+  Expect(Run(chat).code == 0, "a completed chat stream failed");
+  server.body = "event: response.completed\ndata: {\"completion_status\":\"completed\"}\n\n" + done;
+  Expect(Run(chat).code == 3, "a public completion without text succeeded");
+  server.body = done;
+  const auto missing_outcome = Run(chat);
+  Expect(missing_outcome.code == 3 && missing_outcome.error.contains("before a completion event"),
+         "a transport end marker was accepted without a completed chat reply");
+  server.body = "event: complete\ndata: {\"completion_status\":\"incomplete_due_to_limits\","
+                "\"stop_reason\":\"max_continuations_reached\"}\n\n" + done;
+  const auto incomplete = Run(chat);
+  Expect(incomplete.code == 3 && incomplete.out.contains("incomplete_due_to_limits") &&
+             incomplete.error.contains("max_continuations_reached"),
+         "an incomplete chat stream lost its outcome");
+  server.body = "event: response.tool_required\ndata: {\"completion_status\":\"tool_required\"}\n\n" +
+                done;
+  const auto tool_request = Run(chat);
+  Expect(tool_request.code == 0 && tool_request.out.contains("response.tool_required"),
+         "a completed request for a client tool was lost");
+  server.body = "event: response.failed\ndata: {\"error\":{\"code\":\"response_budget\"}}\n\n" + done;
+  const auto refused = Run(chat);
+  Expect(refused.code == 1 && refused.out.contains("response.failed") &&
+             refused.error.contains("response_budget"),
+         "a public response failure lost its outcome");
 }
 
 void TestArguments() {

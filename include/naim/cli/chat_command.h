@@ -30,6 +30,7 @@ class ChatCommand final : public CustomCommand {
   std::string plane_;
   std::optional<std::string> text_;
   std::optional<std::string> model_;
+  std::optional<std::string> language_;
 };
 
 }  // namespace naim::cli
