@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source:
+    name: Source checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Check shell and Python syntax
+        run: |
+          git ls-files -z -- '*.sh' | xargs -0 -r -n1 bash -n
+          python3 -m compileall -q tests
+
+  linux:
+    name: Linux build and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CC: gcc-13
+      CXX: g++-13
+      NAIM_BUILD_JOBS: '2'
+      VCPKG_REVISION: 58950f88544e4637524dbd6a01d0317cf4cb77fc
+      VCPKG_MAX_CONCURRENCY: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-13 g++-13 ninja-build libssl-dev pkg-config autoconf automake libtool
+          echo "VCPKG_ROOT=$RUNNER_TEMP/naim-vcpkg" >> "$GITHUB_ENV"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$RUNNER_TEMP/vcpkg-binaries" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/vcpkg-binaries"
+
+      - name: Read the SDK revision and compiler
+        id: sdk
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import re
+          from pathlib import Path
+
+          lock = json.loads(Path("library.lock.json").read_text(encoding="utf-8"))
+          commit = lock.get("commit") if isinstance(lock, dict) else None
+          if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+              raise SystemExit("library.lock.json must specify a full Git commit")
+          print(f"commit={commit}")
+          PY
+          compiler_id=$("$CXX" --version | sha256sum | cut -d ' ' -f1)
+          echo "compiler=$compiler_id" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the pinned SDK
+        id: sdk-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/naim-sdk
+          key: sdk-v1-ubuntu2404-x64-${{ steps.sdk.outputs.compiler }}-${{ env.VCPKG_REVISION }}-${{ steps.sdk.outputs.commit }}
+
+      - name: Check out the pinned core
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Chainzano/naim-core
+          ref: ${{ steps.sdk.outputs.commit }}
+          path: naim-core
+          persist-credentials: false
+
+      - name: Cache vcpkg binaries
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/vcpkg-binaries
+          key: vcpkg-ubuntu2404-x64-gcc13-${{ env.VCPKG_REVISION }}-${{ hashFiles('naim-core/vcpkg.json') }}
+          restore-keys: vcpkg-ubuntu2404-x64-gcc13-${{ env.VCPKG_REVISION }}-
+
+      - name: Build and pack the pinned core SDK
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          git init "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" fetch --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_REVISION"
+          git -C "$VCPKG_ROOT" checkout --detach FETCH_HEAD
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+          cmake -S naim-core -B "$RUNNER_TEMP/build-sdk" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x64-linux -DNAIM_ENABLE_LLAMA_RUNTIME=OFF \
+            -DNAIM_ENABLE_VOICE_MODULE=OFF -DNAIM_ENABLE_CEF_BROWSING=OFF \
+            -DNAIM_ENABLE_TESTS=OFF
+          cmake --build "$RUNNER_TEMP/build-sdk" --target naim-package --parallel "$NAIM_BUILD_JOBS"
+          bash naim-core/scripts/release/pack-library.sh "$RUNNER_TEMP/build-sdk" "$RUNNER_TEMP/naim-sdk"
+
+      - name: Build and test the CLI
+        run: |
+          bash scripts/build-with-library.sh "$RUNNER_TEMP/naim-sdk"
+          ctest --test-dir build --output-on-failure --no-tests=error
