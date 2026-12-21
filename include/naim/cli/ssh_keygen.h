@@ -21,10 +21,13 @@ class SshKeygen final : public client::SshSigner {
   std::string Sign(const std::string& message, const std::string& signature_namespace) override;
 
  private:
+  const std::string& PemPublicKey();
+
   // The output of ssh-keygen. Throws ClientRequestError if it fails.
   static std::string Run(std::vector<std::string> arguments, const std::string& input);
 
   std::filesystem::path key_;
+  std::string pem_public_key_;
 };
 
 }  // namespace naim::cli
