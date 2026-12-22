@@ -39,6 +39,21 @@ naim-cli access grant issue --db <database> --plan-fingerprint <SHA-256> --node-
 
 The output file has the token of the grant, and only its owner can read the file. The command does not replace a file that exists. Without `--expires-in`, the grant is valid for 3600 seconds.
 
+## Knowledge Vault registration
+
+Use a personal administrator session to check an unused external vault registration. The check reads the controller registry without contacting the vault. Removal keeps the runtime and vault data in place.
+
+```bash
+naim-cli knowledge unregister --service-id "$service_id" --confirm false
+```
+
+To remove the registration, use its exact node name and `updated_at` value.
+
+```bash
+naim-cli knowledge unregister --service-id "$service_id" --expected-node-name "$node_name" \
+  --expected-updated-at "$updated_at" --confirm true
+```
+
 ## Isolation of containers
 
 A plane uses three AppArmor profiles. The host service also needs two helper programs and a seccomp file. `naim-cli node install` writes the files and loads the profiles. Check the `node_security` output. For a user service or an installation with `--skip-systemctl`, load the profiles separately.

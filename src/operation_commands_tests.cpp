@@ -168,6 +168,43 @@ void TestBody() {
          "a list in a list is another value");
 }
 
+void TestKnowledgeUnregister() {
+  using Commands = naim::cli::OperationCommands;
+  const std::string path = "/api/v1/knowledge-vault/unregister";
+  const std::string updated_at = "2026-12-21 12:34:56";
+  const json body{{"service_id", "vault-archive"},
+                  {"expected_node_name", "external"},
+                  {"expected_updated_at", updated_at},
+                  {"confirm", true}};
+  const auto call = Call<Commands>({
+      "knowledge", "unregister", "--service-id", "vault-archive", "--expected-node-name", "external",
+      "--expected-updated-at", updated_at, "--confirm", "true",
+  });
+  Expect(call && call->operation.name == "knowledge.unregister" &&
+             call->arguments == json{{"body", body}},
+         "unregister must send the registration identity and a Boolean confirmation");
+  const auto request = naim::client::RequestBuilder::Build(
+      naim::cli::OperationArguments::Request(call->operation, call->arguments));
+  Expect(request.method == "POST" && request.target == path && request.body &&
+             json::parse(*request.body) == body,
+         "unregister must send the body to the exact POST route");
+
+  const auto check = Call<Commands>({
+      "knowledge", "unregister", "--service-id", "vault-archive", "--confirm", "false",
+  });
+  const auto check_request = naim::client::RequestBuilder::Build(
+      naim::cli::OperationArguments::Request(check->operation, check->arguments));
+  Expect(check_request.body &&
+             json::parse(*check_request.body) == json{{"service_id", "vault-archive"}, {"confirm", false}},
+         "unregister must send a check with only the service ID and false");
+
+  const auto api = Call<naim::cli::ApiCommand>({"api", "POST", path, "--json", body.dump()});
+  Expect(api && api->operation.name == "knowledge.unregister" && api->arguments == call->arguments,
+         "the unregister route must take precedence over forwarding");
+  ExpectRefused<Commands>({"knowledge", "unregister", "--confirm", "1"},
+                          "another type than boolean");
+}
+
 void TestApi() {
   using naim::cli::ApiCommand;
   const auto start = Call<ApiCommand>({"api", "POST", "/api/v1/planes/a/start"});
@@ -195,6 +232,7 @@ void TestApi() {
 int operation_commands_tests() {
   TestAllOperations();
   TestBody();
+  TestKnowledgeUnregister();
   TestApi();
   return 0;
 }
