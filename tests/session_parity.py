@@ -1,4 +1,4 @@
-"""Use the CLI to register a second key, sign in with it and revoke it."""
+"""Check personal CLI sessions, key changes, registration and account recovery."""
 import json
 import os
 from pathlib import Path
@@ -19,13 +19,13 @@ def check(program, controller, home):
     askpass.write_text('#!/bin/sh\nprintf "%s\\n" "$NAIM_TEST_KEY_PASSPHRASE"\n')
     askpass.chmod(0o700)
 
-    def run(*args, denied=False, passphrase=""):
+    def run(*args, denied=False, passphrase="", stdin=None):
         command_env = env if not passphrase else {
             **env, "SSH_ASKPASS": str(askpass), "SSH_ASKPASS_REQUIRE": "force",
             "NAIM_TEST_KEY_PASSPHRASE": passphrase,
         }
         result = subprocess.run([program, "--output", "json", *args], env=command_env,
-                                text=True, capture_output=True, timeout=30)
+                                input=stdin, text=True, capture_output=True, timeout=30)
         if denied:
             if result.returncode != 1:
                 raise AssertionError(f"{args[0]} expected refusal, got {result.returncode}")
@@ -60,6 +60,49 @@ def check(program, controller, home):
         run("access", "me", denied=True)
         run("login", "viewer", "--ssh-key", private, denied=True, passphrase=passphrase)
         run("login", "viewer", "--ssh-key", first)
+
+    def invite(path, issuer=controller):
+        status, _, body = issuer.request("admin", "POST", path)
+        if status != 200:
+            raise AssertionError(f"cannot issue an invitation: {status}")
+        return json.loads(body)["invite"]["token"] + "\n"
+
+    private, _ = key("registration", "-t", "ed25519")
+    registration = invite("/api/v1/auth/invites")
+    run("register", "new-user", "--ssh-key", private, stdin=registration)
+    user = run("access", "me")["user"]
+    if user["username"] != "new-user" or user["role"] != "user":
+        raise AssertionError("registration did not sign in as the new user")
+    run("register", "other-user", "--ssh-key", private, stdin=registration, denied=True)
+
+    recovered, _ = key("recovery", "-t", "ed25519")
+    recovery = invite(f"/api/v1/auth/users/{user['id']}/recovery-invite")
+    run("register", "other-user", "--ssh-key", recovered, stdin=recovery, denied=True)
+    run("register", "new-user", "--ssh-key", recovered, stdin=recovery)
+    account = run("access", "me")["user"]
+    if account["id"] != user["id"] or account["role"] != user["role"]:
+        raise AssertionError("recovery changed the account or its role")
+    run("login", "new-user", "--ssh-key", private)
+
+    # The same name and device key can belong to independent local accounts.
+    original = env["NAIM_CONTROLLER"]
+    with tempfile.TemporaryDirectory() as second_home:
+        with ControllerFixture(program, second_home, init_command=("db", "init")) as other:
+            env["NAIM_CONTROLLER"] = f"http://127.0.0.1:{other.port}"
+            run("access", "me", denied=True)
+            run("login", "new-user", "--ssh-key", private, denied=True)
+            run("register", "new-user", "--ssh-key", private,
+                stdin=invite("/api/v1/auth/invites", other))
+            keys = run("access", "ssh-keys", "list")["items"]
+            if len(keys) != 1:
+                raise AssertionError("the second controller inherited another key")
+            run("access", "ssh-keys", "delete", str(keys[0]["id"]))
+            run("access", "me", denied=True)
+            run("login", "new-user", "--ssh-key", private, denied=True)
+    env["NAIM_CONTROLLER"] = original
+    if run("access", "me")["user"]["id"] != user["id"]:
+        raise AssertionError("revocation on another controller ended the original session")
+    run("login", "new-user", "--ssh-key", private)
 
 
 with tempfile.TemporaryDirectory() as work:

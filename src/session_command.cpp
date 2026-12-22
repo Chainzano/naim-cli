@@ -3,6 +3,7 @@
 #include <CLI/CLI.hpp>
 #include <cstdlib>
 #include <filesystem>
+#include <istream>
 
 #include "naim/cli/controller_connection.h"
 #include "naim/cli/session_file.h"
@@ -20,12 +21,21 @@ SessionCommand::SessionCommand(CLI::App& app) {
   login_->add_option("username", username_, "The name of the account")->required();
   login_->add_option("--ssh-key", ssh_key_,
                      "The file of the key. Default: ~/.ssh/id_ed25519, id_ecdsa or id_rsa");
+  register_ = app.add_subcommand(
+      "register", "Register an SSH key with an invitation read from standard input, then sign in");
+  register_->subcommand_fallthrough(false);
+  register_->add_option("username", username_, "The name of the account")->required();
+  register_->add_option("--ssh-key", ssh_key_, "The file of the SSH key")->required();
   logout_ = app.add_subcommand("logout", "End the session of login");
   logout_->subcommand_fallthrough(false);
 }
 
 std::optional<ExitCode> SessionCommand::Run(const GlobalOptions& options,
-                                            const AnswerWriter& answer) const {
+                                            const AnswerWriter& answer,
+                                            std::istream& input) const {
+  if (register_->parsed()) {
+    return Register(options, answer, input);
+  }
   if (login_->parsed()) {
     return Login(options, answer);
   }
@@ -33,6 +43,29 @@ std::optional<ExitCode> SessionCommand::Run(const GlobalOptions& options,
     return Logout(options, answer);
   }
   return std::nullopt;
+}
+
+ExitCode SessionCommand::Register(const GlobalOptions& options, const AnswerWriter& answer,
+                                  std::istream& input) const {
+  std::string invite_token;
+  if (!std::getline(input, invite_token)) {
+    throw client::ClientRequestError("Supply the invitation token on standard input.");
+  }
+  if (invite_token.ends_with('\r')) {
+    invite_token.pop_back();
+  }
+  if (invite_token.empty() || invite_token.find_first_of(" \t\r") != std::string::npos) {
+    throw client::ClientRequestError("Supply the invitation token on one line.");
+  }
+
+  const auto address = ControllerConnection::Address(options);
+  SshKeygen key(KeyFile());
+  const auto response = client::SignIn(address, ControllerConnection::Options(options))
+                            .Register(username_, invite_token, key.PublicKey(), key);
+  if (!response.Succeeded()) {
+    return answer.Write(response);
+  }
+  return Login(options, answer);
 }
 
 ExitCode SessionCommand::Login(const GlobalOptions& options, const AnswerWriter& answer) const {

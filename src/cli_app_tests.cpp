@@ -15,6 +15,8 @@
 #include <thread>
 #include <vector>
 
+#include "naim/cli/ssh_keygen.h"
+#include "naim/client/sha256.h"
 #include "naim/operations/operation_registry.h"
 
 namespace {
@@ -394,6 +396,31 @@ void TestLogin() {
   json verify;
   std::string token;
   std::string ended;
+  const std::string invite = "naim_inv_" + std::string(64, 'a');
+  const auto invite_hash = naim::client::Sha256::Of(invite);
+  const auto fingerprint = naim::cli::SshKeygen(key).Fingerprint();
+  std::string public_key;
+  {
+    std::ifstream file(key + ".pub");
+    std::getline(file, public_key);
+  }
+  json registration;
+  json registration_verify;
+  int registration_status = 200;
+  server.Post("/api/v1/auth/ssh/register/begin", [&](const auto& request, auto& response) {
+    registration = json::parse(request.body);
+    const auto message = "naim-ssh-register\n" + host + "\nalice\n" + fingerprint + "\n" +
+                         invite_hash + "\nr\n";
+    response.set_content(json{{"challenge_id", "r"}, {"message", message}}.dump(),
+                         "application/json");
+  });
+  server.Post("/api/v1/auth/ssh/register/finish", [&](const auto& request, auto& response) {
+    registration_verify = json::parse(request.body);
+    response.status = registration_status;
+    response.set_content(
+        json{{"status", "registered"}, {"username", "alice"}, {"fingerprint", fingerprint}}.dump(),
+        "application/json");
+  });
   server.Post("/api/v1/auth/cli/challenge", [&](const auto& request, auto& response) {
     challenge = json::parse(request.body);
     const auto message = "naim-cli-auth\n" + host + "\nalice\nrandom\n";
@@ -430,7 +457,27 @@ void TestLogin() {
   setenv("XDG_CONFIG_HOME", key.c_str(), 1);
   const auto not_kept = Run({"login", "alice", "--ssh-key", key, "--controller", address});
   setenv("XDG_CONFIG_HOME", folder.c_str(), 1);
+  const std::vector<std::string> register_args{
+      "register", "alice", "--ssh-key", key, "--controller", address, "--output", "json"};
+  const auto insecure = Run({"register", "alice", "--ssh-key", key, "--controller",
+                             "http://remote.example.invalid"}, invite);
+  Expect(insecure.code == 2 && insecure.error.contains("HTTPS") &&
+             !insecure.error.contains(invite), "registration must refuse remote HTTP");
+  const auto missing_invite = Run(register_args);
+  const bool no_register_without_invite = registration.is_null();
+  const auto missing_option = Run({"register", "alice", "--controller", address}, invite);
+  std::filesystem::remove(key + ".pub");
+  const auto registered = Run(register_args, invite + "\r\n");
+  const auto registration_request = registration;
+  const auto signed_registration = registration_verify;
+  const auto after_registration = Run({"planes", "list", "--controller", address});
+  registration_status = 403;
+  challenge = nullptr;
+  const auto registration_refused = Run(register_args, invite + "\n");
+  const bool login_after_refusal = !challenge.is_null();
   host = "other.example.com";
+  registration_verify = nullptr;
+  const auto wrong_registration_host = Run(register_args, invite + "\n");
   verify = nullptr;
   const auto relayed = Run({"login", "alice", "--ssh-key", key, "--controller", address});
   const auto no_key = Run({"login", "alice", "--ssh-key", "/nonexistent", "--controller", address});
@@ -452,6 +499,23 @@ void TestLogin() {
   Expect(not_kept.code == 3 && ended == "secret", "a session without a file continues");
   Expect(relayed.code == 2 && verify.is_null() && relayed.error.contains("another host"),
          "the message of another controller gets a signature");
+  Expect(missing_invite.code == 2 && no_register_without_invite &&
+             missing_invite.error.contains("standard input") && missing_option.code == 2,
+         "registration starts without an invitation or key");
+  Expect(registered.code == 0 && registered.out.contains("2099") &&
+             !registered.out.contains("secret") && !registered.out.contains(invite) &&
+             !registered.error.contains(invite) && after_registration.code == 0,
+         "registration does not complete sign-in: " + registered.error);
+  Expect(registration_request ==
+             json{{"username", "alice"}, {"invite_token", invite}, {"public_key", public_key}},
+         "wrong registration request");
+  Expect(signed_registration.at("challenge_id") == "r" &&
+             signed_registration.at("signature").get<std::string>().contains("SSH SIGNATURE"),
+         "registration does not sign the challenge");
+  Expect(registration_refused.code == 1 && !login_after_refusal,
+         "a refused registration starts a sign-in");
+  Expect(wrong_registration_host.code == 2 && registration_verify.is_null(),
+         "registration signs for another controller");
   Expect(no_key.code == 2 && no_key.error.contains("ssh-keygen cannot use"),
          "a missing key is accepted");
 }

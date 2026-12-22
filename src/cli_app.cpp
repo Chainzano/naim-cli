@@ -71,7 +71,7 @@ ExitCode CliApp::Execute(const int argc, const char* const* argv) {
   if (const auto code = local.Run(options, out_, error_)) {
     return *code;
   }
-  if (const auto code = session.Run(options, AnswerWriter(options.Json(), out_, error_))) {
+  if (const auto code = session.Run(options, AnswerWriter(options.Json(), out_, error_), in_)) {
     return *code;
   }
   if (const auto code = mcp.Run(options, in_, out_)) {

@@ -29,6 +29,25 @@ To build a container image with a GPU SDK, run `scripts/build-cli-image.sh <SDK 
 
 Set `NAIM_CLI_VERSION` to set the program version. The default is `0.3.0`.
 
+## Register with an SSH key
+
+A signed-in administrator can issue a one-time registration invitation.
+
+```bash
+naim-cli --output json access invites create
+```
+
+Save the token from the invitation response in a file that only you can read. Use HTTPS for remote registration. HTTP is available only on the local loopback interface.
+
+```bash
+naim-cli --controller https://naim.example register alice --ssh-key ~/.ssh/id_ed25519 < invite-token.txt
+naim-cli --controller https://naim.example access me
+```
+
+The command registers the public key for the account and opens a personal CLI session. Use the private key file. You can also use its public key file if OpenSSH can sign with the corresponding loaded private key.
+
+To recover an existing account, an administrator can use `naim-cli access users list` to find its ID, then run `naim-cli --output json access users recover <user-id>`. Use the recovery token with the same registration command and the existing username. The account keeps its role and earlier credentials.
+
 ## Installation grant
 
 Issue a short-lived grant on the control node so an installer can obtain its access keys.

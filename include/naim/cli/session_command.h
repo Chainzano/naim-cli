@@ -1,5 +1,6 @@
 #pragma once
 
+#include <iosfwd>
 #include <optional>
 #include <string>
 
@@ -14,7 +15,7 @@ class App;
 
 namespace naim::cli {
 
-// The commands "login" and "logout": a session for a person with an SSH key.
+// Account registration and personal sessions with an SSH key.
 class SessionCommand final {
  public:
   explicit SessionCommand(CLI::App& app);
@@ -22,9 +23,12 @@ class SessionCommand final {
   SessionCommand& operator=(const SessionCommand&) = delete;
 
   // nullopt: the command line has another command.
-  std::optional<ExitCode> Run(const GlobalOptions& options, const AnswerWriter& answer) const;
+  std::optional<ExitCode> Run(const GlobalOptions& options, const AnswerWriter& answer,
+                             std::istream& input) const;
 
  private:
+  ExitCode Register(const GlobalOptions& options, const AnswerWriter& answer,
+                    std::istream& input) const;
   ExitCode Login(const GlobalOptions& options, const AnswerWriter& answer) const;
   static ExitCode Logout(const GlobalOptions& options, const AnswerWriter& answer);
   // A session that the program cannot keep ends at once.
@@ -35,6 +39,7 @@ class SessionCommand final {
   // The option, or the first key of the user with a usual name.
   std::string KeyFile() const;
 
+  CLI::App* register_ = nullptr;
   CLI::App* login_ = nullptr;
   CLI::App* logout_ = nullptr;
   std::string username_;
