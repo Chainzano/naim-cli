@@ -36,6 +36,19 @@ bool NeedsPemPublicKey(const std::filesystem::path& key) {
          type.starts_with("-----BEGIN RSA PRIVATE KEY-----");
 }
 
+std::string ReadPublicKey(const std::filesystem::path& path) {
+  std::ifstream file(path);
+  std::string line;
+  std::getline(file, line);
+  if (line.ends_with('\r')) {
+    line.pop_back();
+  }
+  if (line.starts_with("ssh-") || line.starts_with("ecdsa-") || line.starts_with("sk-")) {
+    return line;
+  }
+  return {};
+}
+
 class TemporaryKeyDirectory {
  public:
   TemporaryKeyDirectory() {
@@ -71,6 +84,23 @@ const std::string& SshKeygen::PemPublicKey() {
     pem_public_key_ = Run({"-y", "-f", key_.string()}, "");
   }
   return pem_public_key_;
+}
+
+std::string SshKeygen::PublicKey() {
+  auto public_key = ReadPublicKey(key_);
+  if (!public_key.empty()) {
+    return public_key;
+  }
+  auto sidecar = key_;
+  sidecar += ".pub";
+  public_key = ReadPublicKey(sidecar);
+  if (!public_key.empty()) {
+    return public_key;
+  }
+
+  const auto& pem_public_key = PemPublicKey();
+  public_key = pem_public_key.empty() ? Run({"-y", "-f", key_.string()}, "") : pem_public_key;
+  return public_key.substr(0, public_key.find_first_of("\r\n"));
 }
 
 std::string SshKeygen::Fingerprint() {

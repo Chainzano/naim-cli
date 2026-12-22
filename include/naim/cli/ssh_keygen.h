@@ -17,6 +17,7 @@ class SshKeygen final : public client::SshSigner {
   // private one.
   explicit SshKeygen(std::filesystem::path key) : key_(std::move(key)) {}
 
+  std::string PublicKey();
   std::string Fingerprint() override;
   std::string Sign(const std::string& message, const std::string& signature_namespace) override;
 
