@@ -57,7 +57,11 @@ void TableWriter::WriteTable(const json& rows, std::ostream& out) {
   // The columns that identify a row come first and stay complete.
   const auto identifies = [](const std::string& name) { return name == "id" || name == "name"; };
   std::ranges::stable_partition(columns, identifies);
-  std::vector<std::vector<std::string>> lines{columns};
+  // Keep the original keys for row lookups.
+  std::vector<std::vector<std::string>> lines(1);
+  for (const auto& name : columns) {
+    lines.front().push_back(TerminalText::Line(name));
+  }
   for (const auto& row : rows) {
     auto& line = lines.emplace_back();
     for (const auto& name : columns) {

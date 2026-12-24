@@ -1,5 +1,7 @@
 #include "naim/cli/terminal_text.h"
 
+#include <unicode/utf8.h>
+
 #include <algorithm>
 #include <utility>
 
@@ -10,18 +12,23 @@ std::string TerminalText::Line(std::string text) { return Clean(std::move(text),
 std::string TerminalText::Text(std::string text) { return Clean(std::move(text), true); }
 
 std::string TerminalText::Clean(std::string text, const bool keep_lines) {
-  for (std::size_t at = 0; at < text.size(); ++at) {
-    const auto letter = static_cast<unsigned char>(text[at]);
-    if (keep_lines && (letter == '\n' || letter == '\t')) {
-      continue;
-    }
-    // In UTF-8, the control characters U+0080 to U+009F start with 0xC2.
-    const bool second_set = letter == 0xc2 && at + 1 < text.size() &&
-                            static_cast<unsigned char>(text[at + 1]) < 0xa0;
-    if (letter < 0x20 || letter == 0x7f || second_set) {
-      text.replace(at, second_set ? 2 : 1, " ");
+  // Raw responses can contain invalid UTF-8. Decode before checking C1
+  // controls, since a continuation byte can also be part of ordinary text.
+  std::size_t written = 0;
+  for (std::size_t at = 0; at < text.size();) {
+    const auto start = at;
+    UChar32 code;
+    U8_NEXT(text.data(), at, text.size(), code);
+    const bool layout = keep_lines && (code == '\n' || code == '\t');
+    if (!layout && (code < 0x20 || (code >= 0x7f && code <= 0x9f))) {
+      text[written++] = ' ';
+    } else {
+      for (auto index = start; index < at; ++index) {
+        text[written++] = text[index];
+      }
     }
   }
+  text.resize(written);
   return text;
 }
 
