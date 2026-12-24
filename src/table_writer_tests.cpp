@@ -40,6 +40,7 @@ int table_writer_tests() {
   ExpectText("a", "a\n");
   ExpectText(json::array({json{{"id", std::string(61, 'a')}}}),
              "id\n" + std::string(61, 'a') + "\n");
+  ExpectText(json::array({json{{"first\tcolumn", "value"}}}), "first column\nvalue\n");
   // Rows without a simple value.
   ExpectText(json::array({json{{"a", json::object()}}}), "{\"a\":{}}\n");
   return 0;

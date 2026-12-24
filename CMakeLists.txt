@@ -63,6 +63,9 @@ if(BUILD_TESTING)
 
   # These tests start the program. mcp-stdio uses files from the SDK.
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME terminal-answer COMMAND "${Python3_EXECUTABLE}" -I
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal_answer.py" "$<TARGET_FILE:naim-cli>")
+  set_tests_properties(terminal-answer PROPERTIES TIMEOUT 30)
   add_test(NAME naim-cli-node COMMAND "${Python3_EXECUTABLE}" -I
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/naim_cli_node_tests.py" "$<TARGET_FILE:naim-cli>")
   add_test(NAME mcp-stdio COMMAND "${Python3_EXECUTABLE}"

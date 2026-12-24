@@ -1,5 +1,8 @@
 #include "naim/cli/answer_writer.h"
 
+#include <unistd.h>
+
+#include <iostream>
 #include <nlohmann/json.hpp>
 #include <ostream>
 
@@ -22,8 +25,12 @@ ExitCode AnswerWriter::Write(const client::ClientResponse& response) const {
   }
   const auto answer = json::parse(response.body, nullptr, false);
   if (answer.is_discarded()) {
-    // For example a file.
-    out_ << response.body;
+    // A redirected response can be a file. Preserve its bytes.
+    if (&out_ == &std::cout && isatty(STDOUT_FILENO)) {
+      out_ << TerminalText::Text(response.body);
+    } else {
+      out_ << response.body;
+    }
   } else {
     Write(answer);
   }
