@@ -1,5 +1,4 @@
 #include <httplib.h>
-#include <unistd.h>
 
 #include <csignal>
 #include <cstdlib>
@@ -19,6 +18,7 @@
 
 #include "naim/cli/cli_app.h"
 #include "naim/cli/upload_progress.h"
+#include "test_environment.h"
 
 namespace {
 
@@ -37,9 +37,9 @@ class Variable final {
     if (const char* before = std::getenv(name)) {
       before_ = before;
     }
-    setenv(name, value.c_str(), 1);
+    cli_test::Set(name, value.c_str());
   }
-  ~Variable() { before_ ? setenv(name_, before_->c_str(), 1) : unsetenv(name_); }
+  ~Variable() { before_ ? cli_test::Set(name_, before_->c_str()) : cli_test::Clear(name_); }
 
  private:
   const char* name_;
@@ -59,9 +59,14 @@ class Controller final {
 
   Controller()
       : folder(std::filesystem::temp_directory_path() /
-               ("naim-cli-custom-" + std::to_string(getpid()))),
+               ("naim-cli-custom-" + std::to_string(cli_test::ProcessId()))),
         config_("XDG_CONFIG_HOME", folder.string()),
+#ifdef _WIN32
+        temporary_("TEMP", folder.string()),
+        temporary_secondary_("TMP", folder.string()) {
+#else
         temporary_("TMPDIR", folder.string()) {
+#endif
     std::filesystem::create_directories(folder);
     const auto handler = [this](const httplib::Request& request, httplib::Response& response) {
       const std::lock_guard lock(mutex_);
@@ -125,13 +130,16 @@ class Controller final {
  private:
   Variable config_;
   Variable temporary_;
+#ifdef _WIN32
+  Variable temporary_secondary_;
+#endif
   std::mutex mutex_;
   httplib::Server server_;
   int port_ = 0;
   std::thread thread_;
 };
 
-void TestPlaneEdit() {
+void TestPlaneEdit([[maybe_unused]] const std::string& executable) {
   Controller controller;
   const json state{{"plane_name", "a"}, {"features", {{"one", 1}, {"two", 2}}}};
   const json patch{{"features", {{"one", 5}}}};
@@ -143,21 +151,27 @@ void TestPlaneEdit() {
   controller.On(update, {{"saved", "yes"}, {"restart_required", true}});
   controller.On(restart, {{"restarted", "yes"}});
 
+#ifdef _WIN32
+  const auto change = "\"" + executable + "\" --edit-fixture change";
+  const auto unchanged = "\"" + executable + "\" --edit-fixture unchanged";
+  const auto failed = "\"" + executable + "\" --edit-fixture fail";
+#else
+  const auto unchanged = "true";
+  const auto failed = "false";
   const auto script = (controller.folder / "my editor").string();
   std::ofstream(script) << "#!/bin/sh\nstat -c %a \"$2\" > \"$0.mode\"\nsed -i \"$1\" \"$2\"\n";
   std::filesystem::permissions(script, std::filesystem::perms::owner_all);
-  const auto editor = [&](const std::string& change) {
-    return "'" + script + "' '" + change + "'";
-  };
+  const auto change = "'" + script + "' 's/\"one\": 1/\"one\": 5/'";
+#endif
   const auto drafts = [&] {
     int count = 0;
     for (const auto& file : std::filesystem::directory_iterator(controller.folder)) {
-      count += file.path().string().contains("naim-plane-") ? 1 : 0;
+      count += std::filesystem::is_regular_file(file.path() / "plane.json") ? 1 : 0;
     }
     return count;
   };
   {
-    const Variable visual("VISUAL", editor(R"(s/"one": 1/"one": 5/)"));
+    const Variable visual("VISUAL", change);
     auto result = controller.Run({"planes", "edit", "a"});
     Expect(result.code == 0 && result.out.contains("saved") && result.error.contains("restart"),
            "wrong edit: " + result.out + result.error);
@@ -166,9 +180,12 @@ void TestPlaneEdit() {
                *controller.BodyOf("POST /api/v1/plane-editor/validation") ==
                    json{{"plane_name", "a"}, {"patch", patch}},
            "wrong change of the plane");
+#ifndef _WIN32
     std::string mode;
     std::ifstream(script + ".mode") >> mode;
-    Expect(mode == "600" && drafts() == 0, "wrong temporary file");
+    Expect(mode == "600", "wrong temporary file permissions");
+#endif
+    Expect(drafts() == 0, "a completed edit kept the temporary file");
     result = controller.Run({"plane", "edit", "a", "--restart"});
     Expect(result.code == 0 && controller.BodyOf(restart) && result.out.contains("restarted"),
            "the plane does not restart");
@@ -220,24 +237,26 @@ void TestPlaneEdit() {
   }
   {
     const Variable visual("VISUAL", "");
-    const Variable editor_variable("EDITOR", "true");
+    const Variable editor_variable("EDITOR", unchanged);
     Expect(controller.Run({"planes", "edit", "a"}).code == 0,
            "an empty variable hides the other variable");
   }
+#ifndef _WIN32
   {
     // The editor gets Ctrl+C together with this program.
     const Variable visual("VISUAL", "kill -INT $PPID; kill -INT $PPID; true");
     Expect(controller.Run({"planes", "edit", "a"}).code == 0, "Ctrl+C in the editor is an error");
   }
+#endif
   {
-    const Variable visual("VISUAL", "true");
+    const Variable visual("VISUAL", unchanged);
     const auto result = controller.Run({"planes", "edit", "a"});
     Expect(result.code == 0 && result.error.contains("no change") &&
                controller.requests.size() == 1,
            "an equal state is saved");
   }
   {
-    const Variable visual("VISUAL", "false");
+    const Variable visual("VISUAL", failed);
     Expect(controller.Run({"planes", "edit", "a"}).code == 2 && controller.requests.size() == 1,
            "an editor with an error saves the state");
   }
@@ -434,7 +453,7 @@ void TestChat() {
   };
   Expect(controller.Run({"chat", "ask", "a", "one"}).code == 3, "a lost answer has no error");
   controller.answers[route] = [&](const json&) {
-    kill(getpid(), SIGINT);
+    std::raise(SIGINT);
     return std::pair(200, event("delta", {{"delta", "cut"}}) + done);
   };
   Expect(controller.Run({"chat", "ask", "a", "one"}).code == 3, "a stopped answer is complete");
@@ -678,8 +697,8 @@ void TestUpload() {
 
 }  // namespace
 
-int custom_commands_tests() {
-  TestPlaneEdit();
+int custom_commands_tests(const std::string& executable) {
+  TestPlaneEdit(executable);
   TestModelAdd();
   TestModelRemove();
   TestChat();

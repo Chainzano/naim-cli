@@ -25,7 +25,7 @@ class SshKeygen final : public client::SshSigner {
   const std::string& PemPublicKey();
 
   // The output of ssh-keygen. Throws ClientRequestError if it fails.
-  static std::string Run(std::vector<std::string> arguments, const std::string& input);
+  static std::string Run(std::vector<std::filesystem::path> arguments, const std::string& input);
 
   std::filesystem::path key_;
   std::string pem_public_key_;

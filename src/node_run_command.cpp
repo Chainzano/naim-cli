@@ -39,7 +39,12 @@ bool NodeRunCommand::Selected() const { return command_->parsed(); }
 
 LocalResult NodeRunCommand::Run(const GlobalOptions& options) const {
   // A service gets its output through a pipe. Show each line immediately.
+#ifdef _WIN32
+  // The Windows CRT does not support line buffering.
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+#else
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
+#endif
   if (role_ == "control") {
     RunControl();
   } else if (role_ == "connector") {

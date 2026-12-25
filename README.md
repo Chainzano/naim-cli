@@ -29,6 +29,16 @@ To build a container image with a GPU SDK, run `scripts/build-cli-image.sh <SDK 
 
 Set `NAIM_CLI_VERSION` to set the program version. The default is `0.3.0`.
 
+### Windows x64
+
+Open the x64 Native Tools Command Prompt for the MSVC toolset used by the Core SDK. Install CMake, Ninja, Python 3 and the OpenSSH client. Use a new build folder if you change the compiler or SDK.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/build-with-library.ps1 -Library C:/naim/core-sdk
+```
+
+Keep the DLL files next to `naim-cli.exe`. The Windows build can connect to a controller, manage training remotely and serve MCP. Linux systemd and AppArmor setup requires a Linux host.
+
 ## Register with an SSH key
 
 A signed-in administrator can issue a one-time registration invitation.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <iosfwd>
 #include <optional>
 #include <string>
@@ -37,7 +38,7 @@ class SessionCommand final {
   static client::ClientResponse End(const GlobalOptions& options, const std::string& address,
                                     const std::string& token);
   // The option, or the first key of the user with a usual name.
-  std::string KeyFile() const;
+  std::filesystem::path KeyFile() const;
 
   CLI::App* register_ = nullptr;
   CLI::App* login_ = nullptr;

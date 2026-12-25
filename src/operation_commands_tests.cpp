@@ -31,6 +31,7 @@ template <typename Command>
 std::optional<naim::cli::OperationCall> Call(const std::vector<std::string>& line,
                                              const std::string& input = {}) {
   CLI::App app;
+  app.allow_windows_style_options(false);
   naim::cli::GlobalOptions options;
   options.AddTo(app);
   const Command command(app);

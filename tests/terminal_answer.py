@@ -2,12 +2,14 @@
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
-import pty
 import subprocess
 import sys
 import tempfile
 import threading
-import tty
+
+if os.name != "nt":
+    import pty
+    import tty
 
 PATH = "/api/v1/planes"
 TIMEOUT = 8
@@ -58,8 +60,11 @@ def check(program):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            terminal = terminal_answer(command, environment)
-            assert terminal == TERMINAL_BODY, (terminal, TERMINAL_BODY)
+            if os.name == "nt":
+                environment["SystemRoot"] = os.environ["SystemRoot"]
+            else:
+                terminal = terminal_answer(command, environment)
+                assert terminal == TERMINAL_BODY, (terminal, TERMINAL_BODY)
 
             pipe = subprocess.run(command, env=environment, stdin=subprocess.DEVNULL,
                                   capture_output=True, timeout=TIMEOUT)

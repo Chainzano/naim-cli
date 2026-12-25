@@ -48,6 +48,8 @@ int CliApp::Run(const int argc, const char* const* argv) {
 
 ExitCode CliApp::Execute(const int argc, const char* const* argv) {
   CLI::App app("The command line client and the node program of NAIM.", "naim-cli");
+  // API paths start with '/', which CLI11 can interpret as an option on Windows.
+  app.allow_windows_style_options(false);
   app.set_version_flag("--version", NAIM_CLI_VERSION);
   app.require_subcommand(1);
   GlobalOptions options;

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <sstream>
 #include <string_view>
@@ -11,6 +12,7 @@
 #include <utility>
 
 #include "naim/cli/child_process.h"
+#include "naim/cli/private_file.h"
 #include "naim/client/client_request_error.h"
 
 namespace naim::cli {
@@ -49,39 +51,11 @@ std::string ReadPublicKey(const std::filesystem::path& path) {
   return {};
 }
 
-class TemporaryKeyDirectory {
- public:
-  TemporaryKeyDirectory() {
-    std::error_code error;
-    const auto temp = std::filesystem::temp_directory_path(error);
-    if (error) {
-      throw ClientRequestError("Cannot find the temporary directory for the SSH key.");
-    }
-    path_ = (temp / "naim-ssh-XXXXXX").string();
-    if (mkdtemp(path_.data()) == nullptr) {
-      throw ClientRequestError("Cannot make a temporary SSH key directory.");
-    }
-  }
-
-  TemporaryKeyDirectory(const TemporaryKeyDirectory&) = delete;
-  TemporaryKeyDirectory& operator=(const TemporaryKeyDirectory&) = delete;
-
-  ~TemporaryKeyDirectory() {
-    std::error_code error;
-    std::filesystem::remove_all(path_, error);
-  }
-
-  std::filesystem::path KeyPath() const { return std::filesystem::path(path_) / "key"; }
-
- private:
-  std::string path_;
-};
-
 }  // namespace
 
 const std::string& SshKeygen::PemPublicKey() {
   if (pem_public_key_.empty() && NeedsPemPublicKey(key_)) {
-    pem_public_key_ = Run({"-y", "-f", key_.string()}, "");
+    pem_public_key_ = Run({"-y", "-f", key_}, "");
   }
   return pem_public_key_;
 }
@@ -99,7 +73,7 @@ std::string SshKeygen::PublicKey() {
   }
 
   const auto& pem_public_key = PemPublicKey();
-  public_key = pem_public_key.empty() ? Run({"-y", "-f", key_.string()}, "") : pem_public_key;
+  public_key = pem_public_key.empty() ? Run({"-y", "-f", key_}, "") : pem_public_key;
   return public_key.substr(0, public_key.find_first_of("\r\n"));
 }
 
@@ -107,7 +81,7 @@ std::string SshKeygen::Fingerprint() {
   const auto& public_key = PemPublicKey();
   // For example "256 SHA256:... comment (ED25519)".
   std::istringstream line(
-      public_key.empty() ? Run({"-l", "-f", key_.string()}, "")
+      public_key.empty() ? Run({"-l", "-f", key_}, "")
                          : Run({"-l", "-f", "-"}, public_key));
   std::string size;
   std::string fingerprint;
@@ -117,7 +91,7 @@ std::string SshKeygen::Fingerprint() {
 
 std::string SshKeygen::Sign(const std::string& message, const std::string& signature_namespace) {
   const auto sign = [&](const std::filesystem::path& key) {
-    return Run({"-q", "-Y", "sign", "-f", key.string(), "-n", signature_namespace}, message);
+    return Run({"-q", "-Y", "sign", "-f", key, "-n", signature_namespace}, message);
   };
   const auto& public_key = PemPublicKey();
   if (public_key.empty()) {
@@ -125,17 +99,27 @@ std::string SshKeygen::Sign(const std::string& message, const std::string& signa
   }
 
   // OpenSSH needs a public sidecar to sign with a PEM file. Leave the input alone.
-  const TemporaryKeyDirectory directory;
-  const auto key = directory.KeyPath();
+  const PrivateDirectory directory(std::filesystem::temp_directory_path());
+  const auto key = directory.Path() / "key";
   std::error_code error;
   const auto source = std::filesystem::absolute(key_, error);
   if (error) {
     throw ClientRequestError("Cannot resolve the SSH key path.");
   }
+#ifdef _WIN32
+  // Windows can require additional privileges to make a symbolic link.
+  PrivateFile::Check(source);
+  std::ifstream original(source, std::ios::binary);
+  if (!original) {
+    throw ClientRequestError("Cannot open the SSH key.");
+  }
+  PrivateFile::Create(key, {std::istreambuf_iterator<char>(original), {}});
+#else
   std::filesystem::create_symlink(source, key, error);
   if (error) {
     throw ClientRequestError("Cannot link the SSH key in the temporary directory.");
   }
+#endif
   auto public_path = key;
   public_path += ".pub";
   std::ofstream sidecar(public_path);
@@ -147,18 +131,28 @@ std::string SshKeygen::Sign(const std::string& message, const std::string& signa
   return sign(key);
 }
 
-std::string SshKeygen::Run(std::vector<std::string> arguments, const std::string& input) {
+std::string SshKeygen::Run(std::vector<std::filesystem::path> arguments, const std::string& input) {
   using File = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
   // Files, because a pipe can block the two programs.
+#ifdef _WIN32
+  const PrivateDirectory directory(std::filesystem::temp_directory_path());
+  std::FILE* in_file = nullptr;
+  std::FILE* out_file = nullptr;
+  _wfopen_s(&in_file, (directory.Path() / "in").c_str(), L"w+b");
+  _wfopen_s(&out_file, (directory.Path() / "out").c_str(), L"w+b");
+  const File in(in_file, &std::fclose);
+  const File out(out_file, &std::fclose);
+#else
   const File in(std::tmpfile(), &std::fclose);
   const File out(std::tmpfile(), &std::fclose);
+#endif
   if (!in || !out || std::fwrite(input.data(), 1, input.size(), in.get()) != input.size() ||
       std::fflush(in.get()) != 0) {
     throw ClientRequestError("Cannot write a temporary file.");
   }
   std::rewind(in.get());
   arguments.insert(arguments.begin(), "ssh-keygen");
-  if (ChildProcess::Run(std::move(arguments), in.get(), out.get()) != 0) {
+  if (ChildProcess::RunNative(arguments, in.get(), out.get()) != 0) {
     // ssh-keygen wrote the cause to the standard error.
     throw ClientRequestError("ssh-keygen cannot use the SSH key.");
   }

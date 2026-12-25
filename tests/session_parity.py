@@ -15,9 +15,14 @@ def check(program, controller, home):
     env = {"HOME": str(home), "PATH": os.environ["PATH"],
            "NAIM_CONTROLLER": f"http://127.0.0.1:{controller.port}"}
 
-    askpass = home / "askpass"
-    askpass.write_text('#!/bin/sh\nprintf "%s\\n" "$NAIM_TEST_KEY_PASSPHRASE"\n')
-    askpass.chmod(0o700)
+    if os.name == "nt":
+        env.update(SystemRoot=os.environ["SystemRoot"], ProgramData=os.environ["ProgramData"],
+                   TEMP=str(home), TMP=str(home))
+        askpass = Path(program).with_name("naim-cli-tests.exe")
+    else:
+        askpass = home / "askpass"
+        askpass.write_text('#!/bin/sh\nprintf "%s\\n" "$NAIM_TEST_KEY_PASSPHRASE"\n')
+        askpass.chmod(0o700)
 
     def run(*args, denied=False, passphrase="", stdin=None):
         command_env = env if not passphrase else {

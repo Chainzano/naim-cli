@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,11 @@ class ChildProcess final {
   // the signal. Throws ClientRequestError if the program does not start.
   static int Run(std::vector<std::string> arguments, std::FILE* in = nullptr,
                  std::FILE* out = nullptr);
+  // Starts a program with arguments that can contain native file paths.
+  static int RunNative(const std::vector<std::filesystem::path>& arguments, std::FILE* in = nullptr,
+                       std::FILE* out = nullptr);
+  // Runs the command configured by the user to edit a file.
+  static int RunEditor(const std::string& command, const std::filesystem::path& file);
 };
 
 }  // namespace naim::cli

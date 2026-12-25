@@ -6,6 +6,7 @@
 
 #include "naim/cli/permitted_values.h"
 #include "naim/client/client_request_error.h"
+#include "naim/core/platform_compat.h"
 #include "naim/install/config/generated_config_loader.h"
 #include "naim/install/install/install_result_text.h"
 #include "naim/install/install/launcher_install_service.h"
@@ -104,9 +105,13 @@ launcher::NodeInstallOptions NodeInstallCommand::InstallOptions(
       throw ClientRequestError("The option " + option->get_name() + " is not for these roles.");
     }
   }
+  const auto executable = platform::ExecutablePath();
+  if (executable.empty()) {
+    throw ClientRequestError("Cannot find the path of naim-cli.");
+  }
   launcher::NodeInstallOptions node{
       .target = {.layout = Layout(),
-                 .binary_path = std::filesystem::read_symlink("/proc/self/exe"),
+                 .binary_path = executable,
                  .skip_systemctl = skip_systemctl_},
       .node_name = node_name_};
   if (Has("control")) {

@@ -1,7 +1,6 @@
 #include "naim/cli/cli_app.h"
 
 #include <httplib.h>
-#include <unistd.h>
 
 #include <cstdlib>
 #include <filesystem>
@@ -15,7 +14,10 @@
 #include <thread>
 #include <vector>
 
+#include "naim/cli/child_process.h"
+#include "naim/cli/private_file.h"
 #include "naim/cli/ssh_keygen.h"
+#include "test_environment.h"
 #include "naim/client/sha256.h"
 #include "naim/operations/operation_registry.h"
 
@@ -40,17 +42,17 @@ class CleanEnvironment final {
       const char* value = std::getenv(name);
       before_.emplace_back(name, value != nullptr ? std::optional<std::string>(value)
                                                   : std::nullopt);
-      unsetenv(name);
+      cli_test::Clear(name);
     }
     // The user can have a file with an address.
-    setenv("XDG_CONFIG_HOME", "/nonexistent", 1);
+    cli_test::Set("XDG_CONFIG_HOME", "/nonexistent");
   }
   ~CleanEnvironment() {
     for (const auto& [name, value] : before_) {
       if (value) {
-        setenv(name.c_str(), value->c_str(), 1);
+        cli_test::Set(name.c_str(), value->c_str());
       } else {
-        unsetenv(name.c_str());
+        cli_test::Clear(name.c_str());
       }
     }
   }
@@ -347,8 +349,8 @@ void TestConnection() {
            std::string("a local address is refused: ") + local);
   }
 
-  setenv("NAIM_CONTROLLER", server.Address().c_str(), 1);
-  setenv("NAIM_CONTROLLER_BEARER_TOKEN", "from-environment", 1);
+  cli_test::Set("NAIM_CONTROLLER", server.Address().c_str());
+  cli_test::Set("NAIM_CONTROLLER_BEARER_TOKEN", "from-environment");
   Expect(Run({"op", "run", "planes.list"}).code == 0 &&
              server.Last().get_header_value("Authorization") == "Bearer from-environment",
          "the environment is not used");
@@ -356,6 +358,16 @@ void TestConnection() {
   const auto file = std::filesystem::temp_directory_path() /
                     ("naim-cli-key-" + std::to_string(std::hash<std::thread::id>{}(
                                            std::this_thread::get_id())));
+#ifdef _WIN32
+  naim::cli::PrivateFile::Create(file, "from-file\n");
+  Expect(naim::cli::ChildProcess::Run({"icacls.exe", file.string(), "/grant", "*S-1-1-0:(R)"}) == 0,
+         "cannot give Everyone access to the test key");
+  const auto open = Run({"op", "run", "planes.list", "--key-file", file.string()});
+  Expect(open.code == 2 && open.error.contains("Windows file permissions"),
+         "other users can read the key file: " + open.error);
+  std::filesystem::remove(file);
+  naim::cli::PrivateFile::Create(file, "from-file\n");
+#else
   std::ofstream(file) << "from-file\n";
   using std::filesystem::perms;
   for (const auto rights : {perms::group_read, perms::others_read}) {
@@ -365,6 +377,7 @@ void TestConnection() {
            "other users can read the key file: " + open.error);
   }
   std::filesystem::permissions(file, perms::owner_read);
+#endif
   const auto with_file = Run({"op", "run", "planes.list", "--key-file", file.string()});
   std::filesystem::remove(file);
   Expect(with_file.code == 0 &&
@@ -381,13 +394,13 @@ void TestConnection() {
 // signature is in cli_session_http_service_tests.
 void TestLogin() {
   const auto folder = std::filesystem::temp_directory_path() /
-                      ("naim-cli-login-" + std::to_string(getpid()));
+                      ("naim-cli-login-" + std::to_string(cli_test::ProcessId()));
   std::filesystem::create_directories(folder);
-  setenv("XDG_CONFIG_HOME", folder.c_str(), 1);
-  unsetenv("NAIM_CONTROLLER");
-  unsetenv("NAIM_CONTROLLER_BEARER_TOKEN");
+  cli_test::Set("XDG_CONFIG_HOME", folder.string().c_str());
+  cli_test::Clear("NAIM_CONTROLLER");
+  cli_test::Clear("NAIM_CONTROLLER_BEARER_TOKEN");
   const auto key = (folder / "key").string();
-  Expect(std::system(("ssh-keygen -q -t ed25519 -N '' -f '" + key + "'").c_str()) == 0,
+  Expect(naim::cli::ChildProcess::Run({"ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key}) == 0,
          "cannot make a key");
 
   httplib::Server server;
@@ -449,14 +462,14 @@ void TestLogin() {
   const auto login =
       Run({"login", "alice", "--ssh-key", key, "--controller", address, "--output", "json"});
   const auto list = Run({"planes", "list", "--controller", "http://" + address + "/"});
-  const auto permissions = std::filesystem::status(folder / "naim" / "sessions.json").permissions();
+  naim::cli::PrivateFile::Check(folder / "naim" / "sessions.json");
   const auto logout = Run({"logout", "--controller", address});
   const auto after = Run({"planes", "list", "--controller", address});
   // The file of the sessions cannot be in a file.
   ended.clear();
-  setenv("XDG_CONFIG_HOME", key.c_str(), 1);
+  cli_test::Set("XDG_CONFIG_HOME", key.c_str());
   const auto not_kept = Run({"login", "alice", "--ssh-key", key, "--controller", address});
-  setenv("XDG_CONFIG_HOME", folder.c_str(), 1);
+  cli_test::Set("XDG_CONFIG_HOME", folder.string().c_str());
   const std::vector<std::string> register_args{
       "register", "alice", "--ssh-key", key, "--controller", address, "--output", "json"};
   const auto insecure = Run({"register", "alice", "--ssh-key", key, "--controller",
@@ -484,7 +497,7 @@ void TestLogin() {
   server.stop();
   thread.join();
   std::filesystem::remove_all(folder);
-  setenv("XDG_CONFIG_HOME", "/nonexistent", 1);
+  cli_test::Set("XDG_CONFIG_HOME", "/nonexistent");
 
   Expect(refused.code == 1 && refused.error.contains("naim-cli login"), "there is no hint");
   Expect(login.code == 0 && !login.out.contains("secret") && login.out.contains("2099"),
@@ -493,8 +506,6 @@ void TestLogin() {
              challenge.at("fingerprint").get<std::string>().starts_with("SHA256:"),
          "wrong challenge request");
   Expect(list.code == 0, "the session is not used");
-  Expect(permissions == (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write),
-         "another user can read the session");
   Expect(logout.code == 0 && after.code == 1, "the session does not end");
   Expect(not_kept.code == 3 && ended == "secret", "a session without a file continues");
   Expect(relayed.code == 2 && verify.is_null() && relayed.error.contains("another host"),
