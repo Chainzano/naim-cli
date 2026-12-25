@@ -1,5 +1,6 @@
 #pragma once
 
+#include <nlohmann/json_fwd.hpp>
 #include <optional>
 #include <string>
 #include <vector>
@@ -19,6 +20,8 @@ class TrainingPlacementCommand final : public CustomCommand {
   ExitCode Run(const CommandContext& context) const override;
 
  private:
+  void UpdateSingleNode(nlohmann::json& settings, const std::string& type) const;
+
   CLI::App* command_;
   std::string draft_;
   std::string block_;
@@ -27,6 +30,9 @@ class TrainingPlacementCommand final : public CustomCommand {
   std::optional<std::string> peer_;
   std::optional<std::string> peer_gpu_;
   bool solo_ = false;
+  std::optional<std::string> mode_;
+  std::vector<std::string> workers_;
+  bool clear_group_ = false;
 };
 
 }  // namespace naim::cli

@@ -540,6 +540,101 @@ void TestTrainingPlacement() {
          "a stale placement ignored or retried a revision conflict");
 }
 
+void TestTrainingGroupPlacement() {
+  Controller controller;
+  constexpr auto read = "GET /api/v1/training/drafts/group-draft";
+  constexpr auto write = "PATCH /api/v1/training/drafts/group-draft";
+  const auto configure = [&](const json& graph) {
+    controller.On(read, {{"draft", {{"id", "group-draft"}, {"revision", 12}, {"graph", graph}}}});
+  };
+  const auto place = [&](std::vector<std::string> arguments, const std::string& block = "fit") {
+    arguments.insert(arguments.begin(), {"training", "draft", "place", "group-draft", block});
+    return controller.Run(arguments);
+  };
+  const json fit{{"id", "fit"},
+                 {"type", "train"},
+                 {"settings", {{"method", "sft_lora"}, {"node_name", "previous"},
+                               {"gpu_ids", {"old"}}, {"lora_peer_node", "old-peer"},
+                               {"lora_peer_gpu", "old-peer-gpu"}}}};
+  const json executor{{"id", "native-fit"},
+                      {"type", "runtime.naim-text.train"},
+                      {"settings", {{"parameters", {{"method", "sft_full"}}}}}};
+  const json prepare{{"id", "prepare"}, {"type", "verify"}};
+  const json graph{{"nodes", json::array({fit, executor, prepare})},
+                   {"edges", json::array({{{"id", "edge-1"}}})}};
+  configure(graph);
+  controller.On(write, {{"draft", {{"revision", 13}}}});
+
+  const std::vector<std::string> joint{
+      "--mode", "joint", "--worker", "gx10=0", "--worker", "hpc1=0,1",
+      "--worker", "ms-395-0=/dev/dri/renderD128"};
+  const auto grouped = place(joint);
+  const json members = json::array({
+      {{"node_name", "gx10"}, {"gpu_ids", {"0"}}},
+      {{"node_name", "hpc1"}, {"gpu_ids", {"0", "1"}}},
+      {{"node_name", "ms-395-0"}, {"gpu_ids", {"/dev/dri/renderD128"}}},
+  });
+  const json joint_config{{"method", "sft_lora"},
+                          {"node_name", "gx10"},
+                          {"gpu_ids", {"0"}},
+                          {"training_placement", {{"mode", "joint"}, {"workers", members}}}};
+  auto grouped_graph = graph;
+  grouped_graph["nodes"][0]["settings"] = joint_config;
+  const json write_expected{{"revision", 12}, {"graph", grouped_graph}};
+  const auto* body = controller.BodyOf(write);
+  Expect(grouped.code == 0 && body && *body == write_expected,
+         "joint placement did not preserve the graph and ordered workers: " + grouped.error);
+
+  configure(grouped_graph);
+  Expect(place(joint).code == 0 && controller.requests.size() == 1,
+         "saving an unchanged group wrote a new revision");
+  const auto conflict = place({"--node", "other"});
+  Expect(conflict.code == 2 && conflict.error.contains("--clear-group") &&
+             controller.requests.size() == 1,
+         "an ordinary placement left stale members in the saved group");
+
+  const auto cleared = place({"--clear-group", "--gpu", "GPU-main"});
+  body = controller.BodyOf(write);
+  const json single_config{{"method", "sft_lora"},
+                           {"node_name", "gx10"},
+                           {"gpu_ids", {"GPU-main"}}};
+  Expect(cleared.code == 0 && body &&
+             body->at("graph").at("nodes").at(0).at("settings") == single_config,
+         "clearing a group did not permit a new local GPU selection");
+
+  const auto local_group = place(
+      {"--mode", "independent", "--worker", "hpc1=GPU-a,GPU-b"}, "native-fit");
+  body = controller.BodyOf(write);
+  const json local_workers = json::array({{{"node_name", "hpc1"},
+                                         {"gpu_ids", {"GPU-a", "GPU-b"}}}});
+  const json local_config{{"node_name", "hpc1"},
+                          {"gpu_ids", {"GPU-a", "GPU-b"}},
+                          {"parameters", {{"method", "sft_full"}}},
+                          {"training_placement", {{"mode", "independent"},
+                                                 {"workers", local_workers}}}};
+  Expect(local_group.code == 0 && body &&
+             body->at("graph").at("nodes").at(1).at("settings") == local_config,
+         "one node with two GPUs cannot run an independent executor group: " + local_group.error);
+
+  Expect(place(joint, "prepare").code == 2 && controller.requests.size() == 1,
+         "a preparation stage accepted a GPU training group");
+  for (const auto& invalid : std::vector<std::vector<std::string>>{
+           {"--mode", "other", "--worker", "a=0,1"},
+           {"--worker", "a=0,1"},
+           {"--mode", "joint"},
+           {"--mode", "joint", "--worker", "a=0"},
+           {"--mode", "joint", "--worker", "a=0,0"},
+           {"--mode", "joint", "--worker", "a=0,"},
+           {"--mode", "joint", "--worker", "a=0", "--worker", "a=1"},
+           {"--mode", "joint", "--worker", "a=0,1", "--peer", "b"},
+           {"--mode", "joint", "--worker", "a=0,1", "--node", "b"},
+           {"--mode", "joint", "--worker", "a=0,1", "--clear-group"}}) {
+    const auto result = place(invalid);
+    Expect(result.code == 2 && controller.requests.empty(),
+           "invalid group placement reached the controller: " + result.error);
+  }
+}
+
 void TestPairedLoraRecovery() {
   Controller controller;
   constexpr auto recover = "POST /api/v1/training/runs/run-a/blocks/train-a/recover";
@@ -590,6 +685,7 @@ int custom_commands_tests() {
   TestChat();
   TestUpload();
   TestTrainingPlacement();
+  TestTrainingGroupPlacement();
   TestPairedLoraRecovery();
   return 0;
 }
