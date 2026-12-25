@@ -100,9 +100,22 @@ naim-cli training draft place DRAFT TRAIN --node gx10 --gpu GPU_ID \
   --peer ms-395-0 --peer-gpu /dev/dri/renderD128
 ```
 
-The two-node mode is available for text LoRA. It needs one selected GPU per node. Set the GPU IDs that the controller reports. Configure the LoRA profile on both workers and give both workers the same verified model and prepared dataset paths. Changing a node clears the old primary GPU selection unless the command specifies `--gpu`. Use `naim-cli training draft place DRAFT TRAIN --solo` to remove the second node. The placement edit uses the current draft revision. If another edit is saved first, read the draft again.
+The `--peer` option is available for paired text LoRA. It needs one selected GPU per node. Set the GPU IDs that the controller reports. Configure the LoRA profile on both workers and give both workers the same verified model and prepared dataset paths. Changing a node clears the old primary GPU selection unless the command specifies `--gpu`. Use `naim-cli training draft place DRAFT TRAIN --solo` to remove the second node. The placement edit uses the current draft revision. If another edit is saved first, read the draft again.
 
 `naim-cli training draft read DRAFT` gives the saved revision. Use it with `naim-cli training validate DRAFT --revision REVISION` before you use `naim-cli training start DRAFT --revision REVISION`.
+
+### Place a training group
+
+Use `--mode joint` to request one training run that uses the selected workers. Use `--mode independent` to request a separate run on each selected GPU. Select at least two GPUs. They can be on one node or on multiple nodes.
+
+```bash
+naim-cli training draft place DRAFT TRAIN --mode joint \
+  --worker gx10=GPU_ID --worker ms-395-0=/dev/dri/renderD128
+naim-cli training draft place DRAFT TRAIN --mode independent \
+  --worker hpc1=GPU_ID_1,GPU_ID_2
+```
+
+List each node once with all its GPU IDs. The first worker is the primary node. A group replaces any paired LoRA placement. To remove the group, use `--clear-group`. You can also use `--node` and `--gpu` with that option to select the next placement. Run `training validate` before starting. The controller checks the method, runtime and devices for the selected mode. In independent mode, the graph uses the primary worker's result. Check the other worker reports before reusing their local results.
 
 ### Recover a two-node LoRA action
 
