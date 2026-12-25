@@ -1,11 +1,14 @@
 param(
   [Parameter(Mandatory = $true)][string]$Library,
-  [string]$BuildDirectory = (Join-Path $PSScriptRoot '../build-windows-x64'),
+  [string]$BuildDirectory,
   [string]$Version = $env:NAIM_CLI_VERSION,
   [int]$Jobs = [Environment]::ProcessorCount
 )
 $ErrorActionPreference = 'Stop'
 $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+if (-not $BuildDirectory) {
+  $BuildDirectory = Join-Path $repository 'build/windows-x64'
+}
 $sdk = (Resolve-Path -LiteralPath $Library).Path
 $lock = Get-Content -Raw -LiteralPath (Join-Path $repository 'library.lock.json') | ConvertFrom-Json
 $metadata = Get-Content -Raw -LiteralPath (Join-Path $sdk 'library.json') | ConvertFrom-Json
