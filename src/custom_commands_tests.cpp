@@ -540,6 +540,19 @@ void TestTrainingPlacement() {
          "a stale placement ignored or retried a revision conflict");
 }
 
+void TestPairedLoraRecovery() {
+  Controller controller;
+  constexpr auto recover = "POST /api/v1/training/runs/run-a/blocks/train-a/recover";
+  controller.On(recover, {{"run", {{"id", "run-a"}, {"status", "running"}}}});
+  const auto result = controller.Run({"training", "recover", "run-a", "train-a",
+                                      "--action", "resume_checkpoint"});
+  const json body{{"action", "resume_checkpoint"}};
+  Expect(result.code == 0 && controller.requests.size() == 1 &&
+             controller.requests.front().first == recover &&
+             controller.requests.front().second == body,
+         "the controller did not receive the paired LoRA checkpoint action: " + result.error);
+}
+
 void TestUpload() {
   Controller controller;
   const auto file = (controller.folder / "data.jsonl").string();
@@ -577,5 +590,6 @@ int custom_commands_tests() {
   TestChat();
   TestUpload();
   TestTrainingPlacement();
+  TestPairedLoraRecovery();
   return 0;
 }

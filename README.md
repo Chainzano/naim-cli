@@ -104,6 +104,16 @@ The two-node mode is available for text LoRA. It needs one selected GPU per node
 
 `naim-cli training draft read DRAFT` gives the saved revision. Use it with `naim-cli training validate DRAFT --revision REVISION` before you use `naim-cli training start DRAFT --revision REVISION`.
 
+### Recover a two-node LoRA action
+
+Read the run with `naim-cli --output json training run snapshot RUN`. Find the training action in `run.stages`. If its `lora_checkpoint_available` is true, use its `key` as `TRAIN` in the command below.
+
+```bash
+naim-cli training recover RUN TRAIN --action resume_checkpoint
+```
+
+This starts a new attempt from the saved checkpoint with the same training settings. Both workers must be available and the run must have enough GPU time.
+
 ## License
 
 NAIM is licensed under the GNU Lesser General Public License, version 3. See [LICENSE](LICENSE) and [COPYING](COPYING). Third-party components keep their own licenses.

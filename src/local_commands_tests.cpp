@@ -375,7 +375,7 @@ void TestNodeStateHasNoToken() {
   const naim::hostd::HostdLocalStateRepository repository(paths);
   const auto& node = state.instances.at(0).node_name;
   const auto folder = computer.folder.string();
-  repository.SaveLocalAppliedState(folder, node, state);
+  repository.SaveLocalAppliedState(folder, node, state, state.plane_name);
   const auto applied = repository.LoadLocalAppliedState(folder, node);
   Expect(applied && applied->instances.at(0).environment.contains("NAIM_PLANE_RUNTIME_TOKEN"),
          "the applied state has no token");
