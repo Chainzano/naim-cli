@@ -1,15 +1,14 @@
 #include "naim/cli/plane_edit_command.h"
 
-#include <unistd.h>
-
 #include <CLI/CLI.hpp>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <ostream>
-#include <string_view>
 
 #include "naim/cli/child_process.h"
+#include "naim/cli/private_file.h"
 #include "naim/cli/terminal_text.h"
 #include "naim/client/client_refused_error.h"
 #include "naim/client/client_request_error.h"
@@ -44,7 +43,19 @@ ExitCode PlaneEditCommand::Run(const CommandContext& context) const {
   } catch (const ClientRefusedError& refusal) {
     return context.answer.Write(refusal.Response());
   }
-  const auto file = file_ ? *file_ : MakeDraft(state.desired_state);
+  std::optional<PrivateDirectory> draft;
+  if (!file_) {
+    draft.emplace(std::filesystem::temp_directory_path());
+    PrivateFile::Create(draft->Path() / "plane.json", state.desired_state.dump(2) + "\n");
+  }
+  const auto file = file_ ? std::filesystem::path(*file_) : draft->Path() / "plane.json";
+  const auto recover = [&] {
+    if (draft) {
+      draft->Keep();
+    }
+    const auto name = file.u8string();
+    context.error << "Your text is in " << std::string(name.begin(), name.end()) << ".\n";
+  };
   auto code = ExitCode::kDone;
   try {
     if (!file_) {
@@ -57,35 +68,21 @@ ExitCode PlaneEditCommand::Run(const CommandContext& context) const {
       code = Save(context, editor, state, patch);
     }
   } catch (const std::exception&) {
-    context.error << "Your text is in " << file << ".\n";
+    recover();
     throw;
   }
   if (code != ExitCode::kDone) {
-    context.error << "Your text is in " << file << ".\n";
-  } else if (!file_) {
-    std::filesystem::remove(file);
+    recover();
   }
   return code;
 }
 
-std::string PlaneEditCommand::MakeDraft(const json& state) {
-  constexpr std::string_view kEnding = ".json";
-  auto name = (std::filesystem::temp_directory_path() / "naim-plane-XXXXXX").string();
-  name += kEnding;
-  const int created = mkstemps(name.data(), static_cast<int>(kEnding.size()));
-  if (created < 0) {
-    throw ClientRequestError("Cannot make a temporary file.");
-  }
-  close(created);
-  std::ofstream file(name);
-  if (!(file << state.dump(2) << std::endl)) {
-    throw ClientRequestError("Cannot write a temporary file.");
-  }
-  return name;
-}
-
-void PlaneEditCommand::OpenEditor(const std::string& file) {
+void PlaneEditCommand::OpenEditor(const std::filesystem::path& file) {
+#ifdef _WIN32
+  std::string editor = "notepad.exe";
+#else
   std::string editor = "vi";
+#endif
   for (const char* variable : {"VISUAL", "EDITOR"}) {
     const char* value = std::getenv(variable);
     if (value != nullptr && *value != '\0') {
@@ -94,13 +91,12 @@ void PlaneEditCommand::OpenEditor(const std::string& file) {
     }
   }
   // The variable can have options, for example "code --wait".
-  const auto command = editor + " \"$1\"";
-  if (ChildProcess::Run({"sh", "-c", command, "sh", file}) != 0) {
+  if (ChildProcess::RunEditor(editor, file) != 0) {
     throw ClientRequestError("The editor stopped with an error.");
   }
 }
 
-json PlaneEditCommand::Read(const std::string& file) {
+json PlaneEditCommand::Read(const std::filesystem::path& file) {
   std::ifstream stream(file);
   auto state = json::parse(stream, nullptr, false);
   if (!state.is_object()) {

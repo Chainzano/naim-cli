@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -23,11 +24,10 @@ class PlaneEditCommand final : public CustomCommand {
   ExitCode Run(const CommandContext& context) const override;
 
  private:
-  // The name of a new file that only the user can read.
-  static std::string MakeDraft(const nlohmann::json& state);
-  static void OpenEditor(const std::string& file);
+  // Opens the draft in the configured editor.
+  static void OpenEditor(const std::filesystem::path& file);
   // Throws ClientRequestError for a file without a JSON object.
-  static nlohmann::json Read(const std::string& file);
+  static nlohmann::json Read(const std::filesystem::path& file);
   // Writes the errors and the warnings.
   static void Show(const CommandContext& context, const client::PlaneCheck& check);
   // `state` is the plane before the change.

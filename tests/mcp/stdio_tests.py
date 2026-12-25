@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """A live process of `naim-cli mcp serve --stdio` next to a real control node."""
 import argparse
+import csv
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -26,6 +28,9 @@ class Program:
     def __init__(self, binary, address, folder):
         self.command = [binary, "--controller", address, "mcp", "serve", "--stdio"]
         self.environment = {"PATH": "/usr/bin:/bin", "HOME": folder}
+        if os.name == "nt":
+            self.environment.update(PATH=os.environ["PATH"], SystemRoot=os.environ["SystemRoot"],
+                                    TEMP=folder, TMP=folder)
 
     def run(self, text, *options, **environment):
         return subprocess.run([*self.command, *options], input=text, capture_output=True,
@@ -66,15 +71,25 @@ def check_keys(program, secret, folder):
     plane_list = [call(1, "naim_read", operation="planes.list", arguments={})]
     key_file = Path(folder, "key")
     key_file.write_text(secret + "\n")
-    key_file.chmod(0o600)
+    if os.name == "nt":
+        identity = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"], text=True)
+        sid = next(csv.reader([identity.strip()]))[1]
+        subprocess.run(["icacls", key_file, "/inheritance:r", "/grant:r", f"*{sid}:(F)"], check=True)
+    else:
+        key_file.chmod(0o600)
     answer = program.answers(plane_list, "--key-file", str(key_file))[1]
     assert answer["result"]["isError"] is False, answer
 
     wrong = program.answers(plane_list, NAIM_CONTROLLER_BEARER_TOKEN="naim_mcp_wrong")[1]
     assert "refused the access key" in wrong["error"]["message"], wrong
-    key_file.chmod(0o640)
+    if os.name == "nt":
+        subprocess.run(["icacls", key_file, "/grant", "*S-1-1-0:(R)"], check=True)
+        permission_error = "Windows file permissions"
+    else:
+        key_file.chmod(0o640)
+        permission_error = "chmod 600"
     readable = program.run("", "--key-file", str(key_file))
-    assert readable.returncode != 0 and "chmod 600" in readable.stderr, readable
+    assert readable.returncode != 0 and permission_error in readable.stderr, readable
     # A program without a key must not start: the client shows the reason.
     none = program.run("")
     assert none.returncode != 0 and not none.stdout and "access key" in none.stderr, none

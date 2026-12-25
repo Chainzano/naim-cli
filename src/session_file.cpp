@@ -1,7 +1,5 @@
 #include "naim/cli/session_file.h"
 
-#include <unistd.h>
-
 #include <cstdlib>
 #include <fstream>
 #include <system_error>
@@ -43,7 +41,7 @@ void SessionFile::Remove(const std::string& address) {
 std::filesystem::path SessionFile::Path() {
   const auto folder = client::ConfigFolder::Find();
   if (!folder) {
-    throw ClientRequestError("There is no folder for the session: HOME is not set.");
+    throw ClientRequestError("Cannot find the configuration directory for the session.");
   }
   return *folder / "sessions.json";
 }
@@ -65,20 +63,13 @@ json SessionFile::Read() {
 void SessionFile::Write(const json& sessions) {
   const auto path = Path();
   std::filesystem::create_directories(path.parent_path());
-  // A new file takes the place of the old one, so a program that stops leaves
-  // no half file. mkstemp gives a file that only the user can read.
-  auto name = path.string() + ".XXXXXX";
-  const int file = mkstemp(name.data());
-  const auto text = sessions.dump(2) + "\n";
-  const bool written =
-      file >= 0 && write(file, text.data(), text.size()) == static_cast<ssize_t>(text.size());
-  const bool closed = file >= 0 && close(file) == 0;
+  // Replace the session file only after the new private file is complete.
+  const PrivateDirectory staging(path.parent_path());
+  const auto name = staging.Path() / path.filename();
+  PrivateFile::Create(name, sessions.dump(2) + "\n");
   std::error_code error;
-  if (written && closed) {
-    std::filesystem::rename(name, path, error);
-  }
-  if (!written || !closed || error) {
-    std::filesystem::remove(name, error);
+  std::filesystem::rename(name, path, error);
+  if (error) {
     throw ClientRequestError("Cannot write the file " + path.string() + ".");
   }
 }

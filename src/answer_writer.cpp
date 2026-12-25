@@ -1,7 +1,12 @@
 #include "naim/cli/answer_writer.h"
 
+#ifdef _WIN32
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
+#include <cstdio>
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <ostream>
@@ -25,8 +30,13 @@ ExitCode AnswerWriter::Write(const client::ClientResponse& response) const {
   }
   const auto answer = json::parse(response.body, nullptr, false);
   if (answer.is_discarded()) {
+#ifdef _WIN32
+    const bool terminal = _isatty(_fileno(stdout)) != 0;
+#else
+    const bool terminal = isatty(STDOUT_FILENO) != 0;
+#endif
     // A redirected response can be a file. Preserve its bytes.
-    if (&out_ == &std::cout && isatty(STDOUT_FILENO)) {
+    if (&out_ == &std::cout && terminal) {
       out_ << TerminalText::Text(response.body);
     } else {
       out_ << response.body;

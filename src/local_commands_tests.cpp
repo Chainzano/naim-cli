@@ -1,5 +1,3 @@
-#include <unistd.h>
-
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +11,8 @@
 #include <vector>
 
 #include "naim/cli/cli_app.h"
+#include "naim/cli/private_file.h"
+#include "test_environment.h"
 #include "naim/host/app/hostd_desired_state_path_support.h"
 #include "naim/host/app/hostd_local_state_path_support.h"
 #include "naim/host/app/hostd_local_state_repository.h"
@@ -35,15 +35,15 @@ class Computer final {
  public:
   Computer()
       : folder(std::filesystem::temp_directory_path() /
-               ("naim-cli-local-" + std::to_string(getpid()))),
+               ("naim-cli-local-" + std::to_string(cli_test::ProcessId()))),
         db((folder / "controller.sqlite").string()) {
     std::filesystem::create_directories(folder);
     // An installation must not write to the folders of this computer, also for root.
-    setenv("NAIM_INSTALL_ROOT", (folder / "root").c_str(), /*overwrite=*/1);
+    cli_test::Set("NAIM_INSTALL_ROOT", (folder / "root").string().c_str());
     std::filesystem::create_directories(folder / "root");
   }
   ~Computer() {
-    unsetenv("NAIM_INSTALL_ROOT");
+    cli_test::Clear("NAIM_INSTALL_ROOT");
     std::error_code ignored;
     std::filesystem::remove_all(folder, ignored);
   }
@@ -129,17 +129,18 @@ void TestJsonAnswers() {
   store.ReplaceDesiredState(naim::BuildDemoState(), 1);
   const auto work = Answer(computer, {"node", "state", "plan", "--db", computer.db, "--node",
                                       "node-a", "--state-root", path("state"), "--artifacts-root",
-                                      path("artifacts")});
+                                      path("artifacts"), "--storage-root", path("storage")});
   Expect(work.at("node") == "node-a" && work.at("desired_generation") == 1 &&
              work.at("applied_generation").is_null() && !work.at("operations").empty() &&
              work.at("operations").front().contains("kind"),
          "wrong answer of node state plan: " + work.dump());
   // An adoption compares the files of the plane, and this computer has none.
-  Expect(computer.Run({"--output", "json", "node", "state", "adopt", "--db", computer.db, "--node",
-                       "node-a", "--state-root", path("state"), "--artifacts-root",
-                       path("artifacts")}) == 1 &&
-             computer.out.empty() && computer.error.contains("adoption"),
-         "an adoption without the files of the plane: " + computer.out);
+  const int adopt = computer.Run({"--output", "json", "node", "state", "adopt", "--db", computer.db,
+                                  "--node", "node-a", "--state-root", path("state"),
+                                  "--artifacts-root", path("artifacts"), "--storage-root",
+                                  path("storage")});
+  Expect(adopt == 1 && computer.out.empty() && computer.error.contains("adoption"),
+         "an adoption without the files of the plane: " + computer.out + computer.error);
 
   const auto connector =
       Answer(computer, {"node", "install", "--role", "connector", "--config", path("node.toml"),
@@ -237,10 +238,16 @@ void TestAccessKey() {
 void TestAccessGrant() {
   Computer computer;
   const auto path = [&](const char* name) { return (computer.folder / name).string(); };
-  const auto make_key = "openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out '" +
-                        path("node.key") + "' 2>/dev/null && openssl pkey -in '" +
-                        path("node.key") + "' -pubout -out '" + path("node.pub") + "'";
-  Expect(std::system(make_key.c_str()) == 0, "openssl makes no key");
+  computer.Write("node.pub", R"(-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyax6X+iZkIuU1z1qY+2x
+H6g6CkU4dXHVN9tDOdvJ56ww9F/XO+2+JmSL3EF5VQr+kVf5zoxdIqxKCnG5WtC9
+79cHCFAbAlxbePlkTbO/wD73uruz2KaaO9LvvpN6H4IX+YOEhEbTHSSJdcsQlBBC
+E+BGRyb0rf3Z7DjUgUzO0dl4M+lruaUoQdn2iz1QZ+dNizxmIPMQfZQgAyymM6do
+cp/KigXUcJPzZdzrFd1HjeXbrTzms7rvLSPG1wr6nJs9Q4VMceaZU9NDMu1wyovx
+pXBOt+h504ntwf7KJ6jQd6fQaDHB0WlmYsj8VkLVhTRlXsr9l3Lc/LBQjQhsZOlv
+AwIDAQAB
+-----END PUBLIC KEY-----
+)");
   const auto accounts = computer.Write(
       "accounts.json",
       R"([{"name": "product-runtime", "plane_name": "product", "scopes": ["plane:access"]}])");
@@ -302,9 +309,7 @@ void TestAccessGrant() {
              grant.at("node_key_fingerprint") == naim::ComputeSha256Hex(Read(path("node.pub"))) &&
              grant.at("accounts").at(0).at("plane_name") == "product",
          "wrong file of the grant");
-  Expect(std::filesystem::status(output).permissions() ==
-             (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write),
-         "other users can read the grant");
+  naim::cli::PrivateFile::Check(output);
   const auto record =
       store.LoadActiveInstallationGrantByTokenHash(naim::ComputeSha256Hex(token));
   Expect(record && grant.at("id") == record->id, "the token does not open the grant");
@@ -388,6 +393,7 @@ void TestNodeStateHasNoToken() {
 // Only the state on the disk has the tokens of the plane. This is no work.
 void TestPlanOfUnchangedPlane() {
   Computer computer;
+  const auto storage = (computer.folder / "storage").string();
   const auto state = naim::BuildDemoState();
   const auto node = state.instances.at(0).node_name;
   const auto folder = computer.folder.string();
@@ -395,14 +401,14 @@ void TestPlanOfUnchangedPlane() {
   store.Initialize();
   store.ReplaceDesiredState(state, 1);
   const std::vector<std::string> plan{
-      "node", "state",          "plan",     "--db",         computer.db, "--node",
-      node,   "--storage-root", "/storage", "--state-root", folder,      "--artifacts-root",
+      "node", "state",          "plan",   "--db",         computer.db, "--node",
+      node,   "--storage-root", storage,  "--state-root", folder,      "--artifacts-root",
       folder};
   const naim::hostd::HostdLocalStatePathSupport paths;
   const naim::hostd::HostdLocalStateRepository repository(paths);
   auto applied = naim::SliceDesiredStateForNode(
       naim::hostd::HostdDesiredStatePathSupport().RebaseStateForRuntimeRoot(
-          *store.LoadDesiredState(), "/storage", std::nullopt),
+          *store.LoadDesiredState(), storage, std::nullopt),
       node);
   applied.instances.at(0).environment["NAIM_PLANE_RUNTIME_TOKEN"] = "secret-1";
   repository.SaveLocalAppliedState(folder, node, applied, applied.plane_name);
@@ -422,7 +428,8 @@ void TestNodeState() {
   Expect(computer.Run({"node", "state", "show", "--node", "n1", "--state-root", state}) == 0,
          "no state: " + computer.error);
   const auto config = computer.Write(
-      "config.toml", "[hostd]\nnode_name = \"n2\"\nstate_root = \"" + state + "\"\n");
+      "config.toml", "[hostd]\nnode_name = \"n2\"\nstate_root = \"" +
+                         computer.folder.generic_string() + "\"\n");
   Expect(computer.Run({"node", "state", "show", "--config", config}) == 0 &&
              computer.out.contains("n2"),
          "the configuration file is not used: " + computer.out + computer.error);

@@ -13,6 +13,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(WIN32)
+  add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+if(MSVC)
+  add_compile_options(/utf-8)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+endif()
+
 # A release gives 0.3.<commits>. The releases of naim-node were 0.2.<commits>.
 set(NAIM_CLI_VERSION "0.3.0" CACHE STRING "Version of naim-cli")
 
@@ -41,6 +49,9 @@ target_link_libraries(
   PRIVATE
     CLI11::CLI11
 )
+if(WIN32)
+  target_link_libraries(naim-cli-core PRIVATE advapi32 ole32)
+endif()
 set_source_files_properties(src/cli_app.cpp PROPERTIES
   COMPILE_DEFINITIONS "NAIM_CLI_VERSION=\"${NAIM_CLI_VERSION}\"")
 naim_enable_strict_warnings(naim-cli-core)
@@ -66,11 +77,13 @@ if(BUILD_TESTING)
   add_test(NAME terminal-answer COMMAND "${Python3_EXECUTABLE}" -I
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal_answer.py" "$<TARGET_FILE:naim-cli>")
   set_tests_properties(terminal-answer PROPERTIES TIMEOUT 30)
-  add_test(NAME naim-cli-node COMMAND "${Python3_EXECUTABLE}" -I
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/naim_cli_node_tests.py" "$<TARGET_FILE:naim-cli>")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME naim-cli-node COMMAND "${Python3_EXECUTABLE}" -I
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/naim_cli_node_tests.py" "$<TARGET_FILE:naim-cli>")
+    set_tests_properties(naim-cli-node PROPERTIES TIMEOUT 180)
+  endif()
   add_test(NAME mcp-stdio COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/mcp/stdio_tests.py" --cli "$<TARGET_FILE:naim-cli>")
-  set_tests_properties(naim-cli-node PROPERTIES TIMEOUT 180)
   add_test(NAME session-parity COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/session_parity.py" "$<TARGET_FILE:naim-cli>")
   set_tests_properties(mcp-stdio session-parity PROPERTIES TIMEOUT 120

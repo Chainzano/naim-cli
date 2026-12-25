@@ -5,6 +5,7 @@
 #include <fstream>
 
 #include "naim/client/client_request_error.h"
+#include "naim/core/platform_compat.h"
 
 namespace naim::cli {
 
@@ -26,7 +27,10 @@ void NodeSettings::AddConnectionTo(CLI::App& command) {
 }
 
 hostd::NaimNodeConfig NodeSettings::Resolve(const GlobalOptions& options) const {
-  const auto self = std::filesystem::read_symlink("/proc/self/exe").string();
+  const auto self = platform::ExecutablePath();
+  if (self.empty()) {
+    throw client::ClientRequestError("Cannot find the path of naim-cli.");
+  }
   auto config = hostd::NodeConfigLoader().Load(config_, self.c_str());
   config.node_name = node_.value_or(config.node_name);
   if (config.node_name.empty()) {

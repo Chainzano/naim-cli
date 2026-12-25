@@ -121,15 +121,23 @@ client::ClientResponse SessionCommand::End(const GlobalOptions& options,
   return client.Call({.operation = "access.logout", .body = nlohmann::json::object()});
 }
 
-std::string SessionCommand::KeyFile() const {
+std::filesystem::path SessionCommand::KeyFile() const {
   if (ssh_key_) {
     return *ssh_key_;
   }
-  if (const char* home = std::getenv("HOME"); home != nullptr) {
+#ifdef _WIN32
+  const auto* home = _wgetenv(L"HOME");
+  if (home == nullptr || *home == L'\0') {
+    home = _wgetenv(L"USERPROFILE");
+  }
+#else
+  const auto* home = std::getenv("HOME");
+#endif
+  if (home != nullptr && *home != 0) {
     for (const auto* name : {"id_ed25519", "id_ecdsa", "id_rsa"}) {
       const auto path = std::filesystem::path(home) / ".ssh" / name;
       if (std::filesystem::exists(path)) {
-        return path.string();
+        return path;
       }
     }
   }
