@@ -7,6 +7,7 @@
 #include "naim/cli/model_add_command.h"
 #include "naim/cli/model_remove_command.h"
 #include "naim/cli/plane_edit_command.h"
+#include "naim/cli/training_placement_command.h"
 #include "naim/cli/training_upload_command.h"
 
 namespace naim::cli {
@@ -16,7 +17,9 @@ CustomCommands::CustomCommands(CLI::App& app) {
   commands_.push_back(std::make_unique<ModelAddCommand>(*app.get_subcommand("models")));
   commands_.push_back(std::make_unique<ModelRemoveCommand>(*app.get_subcommand("models")));
   commands_.push_back(std::make_unique<ChatCommand>(*app.get_subcommand("chat")));
-  commands_.push_back(std::make_unique<TrainingUploadCommand>(*app.get_subcommand("training")));
+  auto& training = *app.get_subcommand("training");
+  commands_.push_back(std::make_unique<TrainingUploadCommand>(training));
+  commands_.push_back(std::make_unique<TrainingPlacementCommand>(*training.get_subcommand("draft")));
 }
 
 const CustomCommand* CustomCommands::Selected() const {

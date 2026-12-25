@@ -90,6 +90,30 @@ docker run --rm --network none --cap-add MAC_ADMIN --security-opt apparmor=uncon
 
 The command uses the `apparmor_parser` of the computer. If AppArmor is off (`/sys/module/apparmor/parameters/enabled` is not `Y`), it only writes the files. Run it again after each update: it replaces the files and the profiles. `node service uninstall` keeps them, because other containers can use the profiles.
 
+## Training graph placement
+
+List drafts with `naim-cli training drafts`. Read the draft with `naim-cli --output json training draft read DRAFT` and use the ID of an action from `graph.nodes`. Use `naim-cli training resources` to check node and GPU names.
+
+```bash
+naim-cli training draft place DRAFT PREPARE --node gx10
+naim-cli training draft place DRAFT TRAIN --node gx10 --gpu GPU_ID \
+  --peer ms-395-0 --peer-gpu /dev/dri/renderD128
+```
+
+The two-node mode is available for text LoRA. It needs one selected GPU per node. Set the GPU IDs that the controller reports. Configure the LoRA profile on both workers and give both workers the same verified model and prepared dataset paths. Changing a node clears the old primary GPU selection unless the command specifies `--gpu`. Use `naim-cli training draft place DRAFT TRAIN --solo` to remove the second node. The placement edit uses the current draft revision. If another edit is saved first, read the draft again.
+
+`naim-cli training draft read DRAFT` gives the saved revision. Use it with `naim-cli training validate DRAFT --revision REVISION` before you use `naim-cli training start DRAFT --revision REVISION`.
+
+### Recover a two-node LoRA action
+
+Read the run with `naim-cli --output json training run snapshot RUN`. Find the training action in `run.stages`. If its `lora_checkpoint_available` is true, use its `key` as `TRAIN` in the command below.
+
+```bash
+naim-cli training recover RUN TRAIN --action resume_checkpoint
+```
+
+This starts a new attempt from the saved checkpoint with the same training settings. Both workers must be available and the run must have enough GPU time.
+
 ## License
 
 NAIM is licensed under the GNU Lesser General Public License, version 3. See [LICENSE](LICENSE) and [COPYING](COPYING). Third-party components keep their own licenses.

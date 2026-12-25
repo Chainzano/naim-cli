@@ -445,6 +445,114 @@ void TestChat() {
          "an interrupted request entered the conversation history");
 }
 
+void TestTrainingPlacement() {
+  Controller controller;
+  constexpr auto read = "GET /api/v1/training/drafts/draft-a";
+  constexpr auto write = "PATCH /api/v1/training/drafts/draft-a";
+  const auto configure = [&](const json& graph) {
+    controller.On(read, {{"draft", {{"id", "draft-a"}, {"revision", 7}, {"graph", graph}}}});
+  };
+  const auto place = [&](std::vector<std::string> arguments, const std::string& block = "train-a") {
+    arguments.insert(arguments.begin(), {"training", "draft", "place", "draft-a", block});
+    return controller.Run(arguments);
+  };
+  const json prepare{{"id", "prepare-a"},
+                     {"type", "verify"},
+                     {"settings", {{"node_name", "gx10"}, {"dataset_id", "dataset-a"}}}};
+  const json train{{"id", "train-a"},
+                   {"type", "train"},
+                   {"settings", {{"node_name", "old"}, {"gpu_ids", {"old-gpu"}}}},
+                   {"advanced", {{"max_steps", 16}}}};
+  const json graph{{"nodes", json::array({prepare, train})},
+                   {"edges", json::array({{{"id", "edge-a"}}})}};
+  configure(graph);
+  controller.On(write, {{"draft", {{"revision", 8}}}});
+
+  const auto initial = place({"--node", "gx10", "--gpu", "GPU-main", "--peer", "ms-395-0",
+                              "--peer-gpu", "/dev/dri/renderD128"});
+  auto expected = graph;
+  auto& config = expected["nodes"][1]["settings"];
+  config = {{"node_name", "gx10"}, {"gpu_ids", {"GPU-main"}},
+            {"lora_peer_node", "ms-395-0"}, {"lora_peer_gpu", "/dev/dri/renderD128"}};
+  const json expected_write{{"revision", 7}, {"graph", expected}};
+  Expect(initial.code == 0 && controller.requests.size() == 2 &&
+             controller.requests.back().first == write &&
+             controller.requests.back().second == expected_write,
+         "placement does not send the revised graph: " + initial.error);
+
+  configure(expected);
+  const auto unchanged = place({"--node", "gx10"});
+  Expect(unchanged.code == 0 && controller.requests.size() == 1,
+         "an unchanged placement saved a new revision");
+  Expect(place({"--node", "ms-395-0", "--gpu", "GPU-main"}).code == 2 &&
+             controller.requests.size() == 1,
+         "the same primary and peer node are permitted");
+  Expect(place({"--node", "new", "--peer", "ms-395-0"}).code == 2 &&
+             controller.requests.size() == 1,
+         "two-node placement accepted a GPU from the previous primary node");
+  Expect(place({"--peer", "other", "--gpu", "GPU-1", "--gpu", "GPU-2"}).code == 2 &&
+             controller.requests.size() == 1,
+         "two-node LoRA accepted more than one primary GPU");
+  Expect(place({"--peer", "ms-395-0"}, "prepare-a").code == 2 &&
+             controller.requests.size() == 1,
+         "a preparation block accepted a peer");
+  Expect(place({"--node", "gx10"}, "missing").code == 2 && controller.requests.size() == 1,
+         "a placement for an unknown block was saved");
+
+  const auto changed_peer = place({"--peer", "new-peer"});
+  const auto* body = controller.BodyOf(write);
+  Expect(changed_peer.code == 0 && body &&
+             body->at("graph").at("nodes").at(1).at("settings").at("lora_peer_gpu") == "0",
+         "changing the peer retained its previous GPU");
+
+  const auto solo = place({"--node", "new", "--solo"});
+  body = controller.BodyOf(write);
+  const json solo_settings{{"node_name", "new"}};
+  Expect(solo.code == 0 && body &&
+             body->at("graph").at("nodes").at(1).at("settings") == solo_settings,
+         "solo placement retained devices from the previous nodes");
+
+  const auto local = place({"--solo", "--gpu", "GPU-1", "--gpu", "GPU-2"});
+  body = controller.BodyOf(write);
+  const json local_settings{{"node_name", "gx10"}, {"gpu_ids", {"GPU-1", "GPU-2"}}};
+  Expect(local.code == 0 && body &&
+             body->at("graph").at("nodes").at(1).at("settings") == local_settings,
+         "local placement lost one of its GPUs");
+
+  const auto prepare_result = place({"--node", "ms-395-0"}, "prepare-a");
+  body = controller.BodyOf(write);
+  const json prepare_settings{{"node_name", "ms-395-0"}, {"dataset_id", "dataset-a"}};
+  Expect(prepare_result.code == 0 && body &&
+             body->at("graph").at("nodes").at(0).at("settings") == prepare_settings,
+         "placement could not change a preparation block");
+
+  auto other = graph;
+  other["nodes"][1]["settings"]["method"] = "sft_qlora";
+  configure(other);
+  Expect(place({"--peer", "ms-395-0"}).code == 2 && controller.requests.size() == 1,
+         "QLoRA accepted a peer");
+
+  configure(graph);
+  controller.On(write, {{"message", "Draft changed. Reload it before saving."}}, 409);
+  const auto conflict = place({"--node", "gx10"});
+  Expect(conflict.code == 1 && conflict.error.contains("Draft changed") &&
+             controller.requests.size() == 2,
+         "a stale placement ignored or retried a revision conflict");
+}
+
+void TestPairedLoraRecovery() {
+  Controller controller;
+  constexpr auto recover = "POST /api/v1/training/runs/run-a/blocks/train-a/recover";
+  controller.On(recover, {{"run", {{"id", "run-a"}, {"status", "running"}}}});
+  const auto result = controller.Run({"training", "recover", "run-a", "train-a",
+                                      "--action", "resume_checkpoint"});
+  const json body{{"action", "resume_checkpoint"}};
+  Expect(result.code == 0 && controller.requests.size() == 1 &&
+             controller.requests.front().first == recover &&
+             controller.requests.front().second == body,
+         "the controller did not receive the paired LoRA checkpoint action: " + result.error);
+}
+
 void TestUpload() {
   Controller controller;
   const auto file = (controller.folder / "data.jsonl").string();
@@ -481,5 +589,7 @@ int custom_commands_tests() {
   TestModelRemove();
   TestChat();
   TestUpload();
+  TestTrainingPlacement();
+  TestPairedLoraRecovery();
   return 0;
 }
