@@ -24,6 +24,7 @@ Use immutable files. Replace the placeholders with local paths and hashes.
   "devices": [0, 3],
   "reserve_mib": 1024,
   "idle_seconds": 300,
+  "max_tokens": 32,
   "models": [
     {"id":"stories260K","path":"/models/stories260K.gguf",
      "sha256":"270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d",
@@ -36,7 +37,24 @@ Create the state directory with mode 0700. Use the same user for all
 operations. Configure 1 to 16 device indices and 1 to 32 unique model IDs.
 Use at most 48 ASCII letters, digits, dots, underscores or hyphens.
 Start each ID with a letter or digit. Set `vram_mib` to a conservative
-estimate of the cold start cost, including runtime overhead.
+estimate of the cold start cost, including runtime overhead. Set the optional
+`max_tokens` field to an integer from 1 to 32. The default is 32. This
+limit applies to GGUF and vLLM.
+
+## Read completion usage
+
+Pass `--output json` to read the generated text and the completion token
+count from the inference engine.
+
+```sh
+printf '%s' 'Once upon a time' | naim-cli --output json nodes compute \
+  --config /etc/naim/pool.json --device 0 --action infer --model stories260K
+```
+
+The result contains `output` and `completion_tokens`. The latter is a
+positive integer at most `max_tokens`. It counts generated tokens for one
+request and excludes prompt tokens. Supply the driver from the same
+revision as the CLI. The default CLI output is the generated text.
 
 ## Synchronize the controller library
 

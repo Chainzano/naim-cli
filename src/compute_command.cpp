@@ -61,6 +61,9 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
+constexpr std::uint64_t kMaxCompletionTokens = 32;
+constexpr std::size_t kMaxCompletionBytes = 24U * 1024U;
+constexpr std::size_t kMaxCompletionJsonBytes = 6U * kMaxCompletionBytes + 1024U;
 constexpr std::uint64_t kMaxVramMib = 1U << 24U;
 constexpr std::string_view kRuntime = "/opt/rc-naim/run.cjs";
 constexpr std::string_view kVllmRuntime = "/opt/naim-run.py";
@@ -353,6 +356,7 @@ struct Catalog {
   std::optional<Library> library = std::nullopt;
   bool vllm = false;
   std::uint64_t max_model_len = 512;
+  std::uint64_t max_tokens = kMaxCompletionTokens;
 };
 
 std::string RuntimePath(const Catalog &catalog) {
@@ -405,6 +409,10 @@ Catalog ReadCatalog(const std::string &path, unsigned device, std::string_view a
     catalog.max_model_len = Unsigned(data.at("vllm_max_model_len"), 16384);
     Require(catalog.max_model_len >= 128,
             "Use a vLLM model length of at least 128.");
+  }
+  if (data.contains("max_tokens")) {
+    catalog.max_tokens = Unsigned(data.at("max_tokens"), kMaxCompletionTokens);
+    Require(catalog.max_tokens != 0, "Use a completion limit between 1 and 32 tokens.");
   }
   if (action == "unload") return catalog;
   Require(!catalog.vllm || data.contains("library"),
@@ -656,7 +664,7 @@ std::string Fingerprint(const Catalog &catalog, const Model &model) {
       catalog.image + "\n" + ComputeFileSha256Hex(catalog.runtime.string()) +
       "\n" + model.path.string() + "\n" + model.sha256 + "\n" +
       Interpreter(catalog) + "\n" + std::to_string(catalog.max_model_len) +
-      "\n" + std::to_string(model.vram_mib));
+      "\n" + std::to_string(model.vram_mib) + "\n" + std::to_string(catalog.max_tokens));
 }
 
 std::string_view EvictionReason(const Catalog &catalog, const Gpu &gpu, const Residence &resident) {
@@ -851,14 +859,23 @@ LocalResult Infer(const Catalog &catalog, const Gpu &gpu, const fs::path &state,
     const auto id = ContainerId(*resident, owner);
     Require(!id.empty(), "The owned compute container disappeared.");
     const auto result =
-        RunCommand({"docker", "exec", "--interactive", id, Interpreter(catalog),
-                    RuntimePath(catalog), "--complete"},
-                   "40s", prompt, 24U * 1024U);
-    Require(result.code == 0 && !result.text.empty(), "The NAIM inference request failed.");
+        RunCommand({"docker", "exec", "--interactive", "--env",
+                    "NAIM_MAX_TOKENS=" + std::to_string(catalog.max_tokens), id,
+                    Interpreter(catalog), RuntimePath(catalog), "--complete-json"},
+                   "40s", prompt, kMaxCompletionJsonBytes);
+    Require(result.code == 0, "The NAIM inference request failed.");
+    auto answer = Json::parse(result.text, nullptr, false);
+    Require(answer.is_object() && answer.size() == 2 && answer.contains("output") &&
+                answer.at("output").is_string() && answer.contains("completion_tokens"),
+            "The inference runtime returned an invalid completion record.");
+    auto output = answer.at("output").get<std::string>();
+    Require(!output.empty() && output.size() <= kMaxCompletionBytes &&
+                Unsigned(answer.at("completion_tokens"), catalog.max_tokens) != 0,
+            "The inference runtime returned invalid output or consumption.");
     resident->active = false;
     resident->last_used = NowMillis();
     SaveResidence(state, *resident);
-    return {.answer = Json{{"output", result.text}}, .text = result.text, .failure = {}};
+    return {.answer = std::move(answer), .text = std::move(output), .failure = {}};
   } catch (...) {
     RemoveResidence(state, *resident, gpu, owner, "infer_failed");
     throw;

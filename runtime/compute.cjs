@@ -7,6 +7,9 @@ const root = '/opt/rc-naim';
 const model = process.env.NAIM_MODEL_ID;
 if (!model || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/.test(model)) throw new Error('Invalid model ID');
 const host = 'http://127.0.0.1:18081';
+const rawMaxTokens = process.env.NAIM_MAX_TOKENS ?? '32';
+if (!/^(?:[1-9]|[12][0-9]|3[0-2])$/.test(rawMaxTokens)) throw new Error('Invalid completion token limit');
+const maxTokens = Number(rawMaxTokens);
 
 async function readPrompt() {
     const chunks = [];
@@ -118,7 +121,7 @@ async function generate(prompt, proof) {
     const response = await fetch(host + '/v1/completions', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model, prompt, max_tokens: 32, stream: false }),
+        body: JSON.stringify({ model, prompt, max_tokens: maxTokens, stream: false }),
         signal: AbortSignal.timeout(30000),
     });
     if (!response.ok) throw new Error('NAIM completion failed with HTTP ' + response.status);
@@ -126,11 +129,11 @@ async function generate(prompt, proof) {
     const text = result.choices?.[0]?.text;
     const tokens = result.usage?.completion_tokens;
     if (result.id !== 'cmpl-naim' || result.model !== model ||
-        !Number.isInteger(tokens) || tokens <= 0 || typeof text !== 'string' || text.length === 0)
+        !Number.isInteger(tokens) || tokens <= 0 || tokens > maxTokens || typeof text !== 'string' || text.length === 0)
         throw new Error('NAIM returned no generated text.');
     process.stderr.write('NAIM_GPU offloaded_layers=' + proof.offloadedLayers +
         ' total_layers=' + proof.totalLayers + ' completion_tokens=' + tokens + '\n');
-    return text;
+    return { output: text, completion_tokens: tokens };
 }
 
 const proofPath = '/tmp/naim-resident.json';
@@ -148,16 +151,17 @@ async function residentProof() {
 
 async function main() {
     const mode = process.argv[2];
-    if (process.argv.length > 3 || (mode !== undefined && !['--serve', '--health', '--complete'].includes(mode)))
-        throw new Error('Usage: run.cjs [--serve|--health|--complete]');
+    if (process.argv.length > 3 || (mode !== undefined && !['--serve', '--health', '--complete', '--complete-json'].includes(mode)))
+        throw new Error('Usage: run.cjs [--serve|--health|--complete|--complete-json]');
     if (mode === '--health') {
         await residentProof();
         process.stdout.write(model + '\n');
         return;
     }
-    if (mode === '--complete') {
+    if (mode === '--complete' || mode === '--complete-json') {
         const prompt = await readPrompt();
-        process.stdout.write(await generate(prompt, await residentProof()));
+        const completion = await generate(prompt, await residentProof());
+        process.stdout.write(mode === '--complete-json' ? JSON.stringify(completion) : completion.output);
         return;
     }
 
@@ -167,7 +171,7 @@ async function main() {
         const runtime = await startRuntime(work);
         try {
             if (mode !== '--serve') {
-                process.stdout.write(await generate(prompt, runtime));
+                process.stdout.write((await generate(prompt, runtime)).output);
                 return;
             }
             const { offloadedLayers, totalLayers } = runtime;

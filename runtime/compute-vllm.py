@@ -114,26 +114,32 @@ def ready(model):
     request("/health")
 
 
-def complete(model):
+def complete(model, structured):
+    raw_max_tokens = os.environ.get("NAIM_MAX_TOKENS", "32")
+    if not re.fullmatch(r"[1-9]|[12][0-9]|3[0-2]", raw_max_tokens):
+        raise ValueError("Invalid completion token limit.")
+    max_tokens = int(raw_max_tokens)
     raw = sys.stdin.buffer.read(4097)
     prompt = raw.decode("utf-8").removesuffix("\n").removesuffix("\r")
     if len(raw) > 4096 or not prompt.strip() or "\0" in prompt:
         raise ValueError("The prompt must be nonempty and contain at most 4096 bytes.")
     result = json.loads(request("/v1/completions",
-                                {"model": model, "prompt": prompt, "max_tokens": 32,
+                                {"model": model, "prompt": prompt, "max_tokens": max_tokens,
                                  "temperature": 0, "seed": 1, "stream": False}, timeout=30))
     text = result["choices"][0]["text"]
     tokens = result["usage"]["completion_tokens"]
-    if result.get("model") != model or not isinstance(text, str) or not text or type(tokens) is not int or tokens <= 0:
+    if (result.get("model") != model or not isinstance(text, str) or not text
+            or type(tokens) is not int or not 1 <= tokens <= max_tokens):
         raise ValueError("vLLM returned an invalid completion.")
     print(f"NAIM_VLLM completion_tokens={tokens}", file=sys.stderr)
-    sys.stdout.buffer.write(text.encode("utf-8"))
+    output = json.dumps(dict(output=text, completion_tokens=tokens), ensure_ascii=False) if structured else text
+    sys.stdout.buffer.write(output.encode("utf-8"))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    for name in ("serve", "health", "complete"):
+    for name in ("serve", "health", "complete", "complete-json"):
         mode.add_argument("--" + name, action="store_true")
     args = parser.parse_args()
     model = model_id()
@@ -144,7 +150,7 @@ def main():
         if args.health:
             print(model)
         else:
-            complete(model)
+            complete(model, args.complete_json)
 
 
 if __name__ == "__main__":

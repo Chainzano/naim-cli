@@ -137,9 +137,15 @@ elif args[0] == "run":
     print("a" * 64)
 elif args[0] == "exec" and args[-1] == "--health":
     print(json.loads(state.read_text())["model"])
-elif args[0] == "exec" and args[-1] == "--complete":
+elif args[0] == "exec" and args[-1] == "--complete-json":
     assert sys.stdin.read() == "test prompt"
-    print("test result")
+    option = args[args.index("--env") + 1]
+    assert option.startswith("NAIM_MAX_TOKENS=")
+    maximum = int(option.split("=", 1)[1])
+    assert 1 <= maximum <= 32
+    tokens = json.loads(os.environ["NAIM_TEST_TOKENS"]) if "NAIM_TEST_TOKENS" in os.environ else maximum
+    print(json.dumps(dict(output="test result\\n", completion_tokens=tokens)))
+    print("NAIM_GPU completion_tokens=1", file=sys.stderr)
 elif args[0] == "rm":
     state.unlink()
 else:
@@ -169,7 +175,7 @@ def verify_cache(cli, root, controller, key, ids, first, second, condition):
     env, container = compute_commands(root)
     settings = dict(
         image="sha256:" + "1" * 64, runtime=str(driver), devices=[0], state_dir=str(state),
-        reserve_mib=512, idle_seconds=60,
+        reserve_mib=512, idle_seconds=60, max_tokens=12,
         library=dict(controller=controller, access_key_file=str(key_path), sync_seconds=60, offline_seconds=120,
                      max_cache_bytes=4 * CHUNK_BYTES, cache_dir=str(cache)),
         models=[dict(id="one", library_id=ids["one.gguf"], sha256=first_hash, vram_mib=1024),
@@ -206,6 +212,13 @@ def verify_cache(cli, root, controller, key, ids, first, second, condition):
           "simultaneous fetches did not share one verified download")
     check(model_path.read_bytes() == first, "first cached model is incorrect")
 
+    report = invoke("infer", "--model", "one", "--output", "json")
+    check(report == dict(output="test result\n", completion_tokens=12), "wrong metered output")
+    for value in ("0", "13", "true", '"12"'):
+        env["NAIM_TEST_TOKENS"] = value
+        invoke("infer", "--model", "one", "--output", "json", fail=True)
+        check(not container.exists(), "inference retained the runtime after invalid consumption")
+    del env["NAIM_TEST_TOKENS"]
     model_path.chmod(0o600)
     model_path.write_bytes(b"X" + first[1:])
     check(invoke("fetch", "--model", "one")["downloaded"], "corruption did not trigger a download")
@@ -339,6 +352,8 @@ def verify_bundle(cli, root, controller, key, bundle_id, bundle, condition):
         check(invoke("sync") == dict(catalog=["bundle"], offline=True), "bundle absent offline")
         check(invoke("infer", "--model", "bundle", raw=True) == "test result\n",
               "offline bundle did not reach vLLM launcher")
+        report = invoke("infer", "--model", "bundle", "--output", "json")
+        check(report == dict(output="test result\n", completion_tokens=32), "wrong vLLM consumption")
         check(container.exists(), "test vLLM container was not retained")
         invoke("unload")
         corrupt = path / next(name for name in data if name.endswith(".safetensors"))
