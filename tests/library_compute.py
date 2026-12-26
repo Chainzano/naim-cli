@@ -125,11 +125,14 @@ elif args[0] == "run":
         source = mount.split("src=", 1)[1].split(",", 1)[0]
         assert Path(source).is_dir() and len(list(Path(source).glob("*.safetensors"))) == 2
         assert args[args.index("--network") + 1] == "none"
+        assert args[args.index("--tmpfs") + 1] == "/tmp:rw,exec,nosuid,nodev,size=1g"
+        assert mount.endswith(",readonly") and "--read-only" in args
         assert "--user" in args
     else:
         mount = next(arg for arg in args if f"dst=/opt/rc-naim/{model}.gguf," in arg)
         source = mount.split("src=", 1)[1].split(",", 1)[0]
         assert Path(source).is_file()
+        assert "noexec" in args[args.index("--tmpfs") + 1]
     state.write_text(json.dumps(dict(model=model, source=source)))
     print("a" * 64)
 elif args[0] == "exec" and args[-1] == "--health":
