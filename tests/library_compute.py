@@ -4,6 +4,7 @@
 import base64
 import concurrent.futures
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -158,6 +160,46 @@ def verify_cache(cli, root, controller, key, ids, first, second):
     check(invoke("sync")["catalog"] == ["one"], "removed model remained in the catalog")
 
 
+def verify_retry(cli, root, controller, key, ids, first, second):
+    # Fail the second chunk once. Only a retry at the same offset can proceed.
+    failed = []
+
+    class Proxy(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if not failed and f"offset={CHUNK_BYTES}" in self.path:
+                failed.append(self.path)
+                self.send_error(500)
+                return
+            if len(failed) == 1 and "/export?" in self.path:
+                failed.append(self.path)
+            req = Request(controller + self.path, headers={"Authorization": "Bearer " + key})
+            try:
+                response = urlopen(req, timeout=10)
+            except HTTPError as error:
+                response = error
+            with response:
+                body = response.read()
+                self.send_response(response.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+    with HTTPServer(("127.0.0.1", 0), Proxy) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            address = f"http://127.0.0.1:{server.server_port}"
+            verify_cache(cli, root, address, key, ids, first, second)
+            check(len(failed) == 2 and failed[0] == failed[1], "wrong retry offset")
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def main():
     cli = str(Path(sys.argv[1]).resolve())
     os.umask(0o077)
@@ -193,7 +235,7 @@ def main():
                 ids = {item["name"]: item["id"] for item in entries}
                 check(ids.keys() == {"one.gguf", "two.gguf"}, "controller fixture must contain two GGUFs")
                 verify_export(controller, key, ids["one.gguf"], first)
-                verify_cache(cli, root, controller, key, ids, first, second)
+                verify_retry(cli, root, controller, key, ids, first, second)
             finally:
                 proc.terminate()
                 try:

@@ -40,7 +40,7 @@ estimate of the cold start cost, including runtime overhead.
 
 ## Synchronize the controller library
 
-Use a controller with [model export](https://github.com/Chainzano/naim-core/blob/426409391dd44292834476ba40e400857a8b2b43/docs/model-library-export.md) enabled on a dedicated local directory.
+Use a controller with [model export](https://github.com/Chainzano/naim-core/blob/19f26e549c9037df7f5211451fd9991bbf1e87e1/docs/model-library-export.md) enabled on a dedicated local directory.
 Use a read key for that controller. Save only its value in a private file
 (mode 0600). Keep the key outside the container and outside the model cache.
 Use HTTPS for network access. Plain HTTP is restricted to loopback.
