@@ -78,6 +78,9 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal_answer.py" "$<TARGET_FILE:naim-cli>")
   set_tests_properties(terminal-answer PROPERTIES TIMEOUT 30)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME library-compute COMMAND "${Python3_EXECUTABLE}" -I
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/library_compute.py" "$<TARGET_FILE:naim-cli>")
+    set_tests_properties(library-compute PROPERTIES TIMEOUT 120)
     add_test(NAME local-compute COMMAND "${Python3_EXECUTABLE}" -I
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/local_compute.py" "$<TARGET_FILE:naim-cli>")
     set_tests_properties(local-compute PROPERTIES TIMEOUT 30)

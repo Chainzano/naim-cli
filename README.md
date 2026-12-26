@@ -12,7 +12,7 @@ naim-cli op list --module planes
 naim-cli op describe planes.list --output json
 ```
 
-See [local GPU inference](docs/local-compute.md) for standalone CUDA model management.
+See [local GPU inference](docs/local-compute.md) for controller library synchronization, verified GGUF caching and CUDA inference.
 
 ## Build
 

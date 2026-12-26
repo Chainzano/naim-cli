@@ -38,6 +38,60 @@ Use at most 48 ASCII letters, digits, dots, underscores or hyphens.
 Start each ID with a letter or digit. Set `vram_mib` to a conservative
 estimate of the cold start cost, including runtime overhead.
 
+## Synchronize the controller library
+
+Use a controller with [model export](https://github.com/Chainzano/naim-core/blob/426409391dd44292834476ba40e400857a8b2b43/docs/model-library-export.md) enabled on a dedicated local directory.
+Use a read key for that controller. Save only its value in a private file
+(mode 0600). Keep the key outside the container and outside the model cache.
+Use HTTPS for network access. Plain HTTP is restricted to loopback.
+
+Keep the image, runtime, state directory, devices and memory settings above.
+Add the following `library` object and replace the `models` array. Use the
+exact `id` of a `compute_export=true` entry in `naim-cli models list`.
+Set `sha256` from a trusted copy of the file. The library ID alone cannot
+verify the file contents. The local ID is the name offered for inference.
+
+```json
+{
+  "library": {
+    "controller": "https://controller.example",
+    "access_key_file": "/etc/naim/pool.key",
+    "cache_dir": "/var/lib/naim/gguf",
+    "sync_seconds": 60,
+    "max_cache_bytes": 10737418240
+  },
+  "models": [
+    {"id":"stories260K","library_id":"model-<64 lowercase hex characters>",
+     "sha256":"270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d",
+     "vram_mib":1024}
+  ]
+}
+```
+
+Create the cache directory with mode 0700. Use the same path and quota for
+all devices on one host. Use a single policy per configuration. An entry
+in library mode cannot set a local model path.
+
+```sh
+naim-cli nodes compute --config /etc/naim/pool.json --device 3 --action sync
+naim-cli nodes compute --config /etc/naim/pool.json --device 3 --action fetch --model stories260K
+```
+
+Both commands work without starting a GPU runtime. `sync` refreshes the
+intersection of approved entries and exportable library files. It writes
+a metadata snapshot. `fetch` verifies or downloads the selected file. The
+result field `downloaded` is false for a verified cache hit.
+
+Inventory refreshes metadata on demand after 1 to 3600 seconds. A new
+inference request always rechecks library membership. A controller outage
+blocks new requests. A cold load checks the shared disk cache and fetches
+missing or corrupt files automatically. A resident model can serve another
+request without a disk read of the weights. Unload keeps the cache.
+Withdrawal stops new admissions after synchronization. It does not erase
+files or interrupt an active request. No automatic eviction frees disk
+space. Keep sufficient quota or remove unused files during maintenance.
+For a large model run `fetch` before accepting a time-limited job.
+
 ## Commands
 
 ```sh

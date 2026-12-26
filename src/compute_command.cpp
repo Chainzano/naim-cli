@@ -27,6 +27,9 @@
 #include <utility>
 #include <vector>
 
+#include "naim/client/client.h"
+#include "naim/client/controller_address.h"
+#include "naim/client/model_cache.h"
 #include "naim/core/atomic_file.h"
 #include "naim/host/app/hostd_system_telemetry_collector.h"
 #include "naim/security/crypto_utils.h"
@@ -39,9 +42,9 @@ ComputeCommand::ComputeCommand(CLI::App &module)
   command_->subcommand_fallthrough(false);
   command_->add_option("--config", config_, "Path to the local model catalog")->required();
   command_->add_option("--device", device_, "NVIDIA device index")->required();
-  command_->add_option("--action", action_, "inventory, infer, or unload")
+  command_->add_option("--action", action_, "inventory, sync, fetch, infer, or unload")
       ->required()
-      ->check(CLI::IsMember({"inventory", "infer", "unload"}));
+      ->check(CLI::IsMember({"inventory", "sync", "fetch", "infer", "unload"}));
   command_->add_option("--model", model_, "Catalog model ID for inference");
   command_->add_option("--min-vram-mib", minimum_, "Minimum free VRAM for inference");
 }
@@ -118,11 +121,95 @@ fs::path LocalPath(const Json &item, bool mount_source = false) {
   return path;
 }
 
+struct Library {
+  std::shared_ptr<client::Client> client;
+  fs::path directory;
+  std::uint64_t quota = 0;
+  Json sizes = Json::object();
+};
+
+// Use the controller identity and the exact local policy as the snapshot key.
+// Never persist the access key or a controller file path with the snapshot.
+Library Synchronize(const Json &data, const fs::path &state, bool refresh) {
+  const auto &source = data.at("library");
+  const auto url = source.at("controller").get<std::string>();
+  const client::ControllerAddress address(url);
+  Require(address.UsesTls() || address.Host() == "127.0.0.1" || address.Host() == "::1",
+          "Use HTTPS or a loopback controller.");
+  const auto directory = LocalPath(source.at("cache_dir"));
+  const auto key_file = LocalPath(source.at("access_key_file"));
+  struct stat st{};
+  Require(stat(directory.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid() &&
+              !(st.st_mode & 0077) &&
+              directory.string().find_first_of(",\"\r\n") == std::string::npos,
+          "The model cache requires a private local directory.");
+  Require(stat(key_file.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
+              !(st.st_mode & 0077) && st.st_size > 0 && st.st_size <= 4096,
+          "Use an owner-only access key file.");
+  const auto ttl = Unsigned(source.at("sync_seconds"), 3600);
+  const auto quota = Unsigned(source.at("max_cache_bytes"), 1ULL << 50);
+  Require(ttl && quota, "Use positive synchronization and cache limits.");
+  std::ifstream input(key_file);
+  std::string key;
+  std::getline(input, key);
+  Require(!key.empty() && input.peek() == EOF, "Expected one access key.");
+  client::ClientOptions options;
+  options.connect_timeout = 3s;
+  options.timeout = 30s;
+  options.max_response_bytes = 16U * 1024U * 1024U;
+  Library result{
+      std::make_shared<client::Client>(url, client::ClientCredentials::AccessKey(key), options),
+      directory, quota};
+  const auto snapshot = state / "library-snapshot.json";
+  const auto policy = ComputeSha256Hex(data.dump() + "\n" + ComputeSha256Hex(key));
+  const auto now = NowMillis();
+  if (!refresh && fs::is_regular_file(snapshot)) {
+    try {
+      const auto saved = ReadJson(snapshot);
+      const auto sampled = Unsigned(saved.at("updated_ms"), now);
+      if (saved.at("policy") == policy && now - sampled < ttl * 1000 &&
+          saved.at("sizes").is_object()) {
+        result.sizes = saved.at("sizes");
+        return result;
+      }
+    } catch (const std::exception &) {
+      // Ignore a damaged or future snapshot and require a new controller response.
+    }
+  }
+  const auto response = result.client->Call({.operation = "models.list", .timeout = 5s});
+  Require(response.Succeeded(), "NAIM model library synchronization failed.");
+  const auto payload = response.Json();
+  const auto &items = payload.at("items");
+  Require(items.is_array(), "Invalid NAIM library response.");
+  for (const auto &entry : data.at("models")) {
+    const auto id = entry.at("library_id").get<std::string>();
+    Require(id.starts_with("model-") && IsHex(std::string_view(id).substr(6), 64),
+            "Use the full model ID from models.list.");
+    const Json *match = nullptr;
+    for (const auto &item : items) {
+      if (!item.contains("id") || item.at("id") != id) continue;
+      Require(!match, "Ambiguous model ID in the NAIM library.");
+      match = &item;
+    }
+    if (!match || !match->value("compute_export", false) || match->at("format") != "gguf" ||
+        match->at("part_count") != 1 || match->at("size_bytes") > quota)
+      continue;
+    const auto size = Unsigned(match->at("size_bytes"), quota);
+    if (size > 0) result.sizes[id] = size;
+  }
+  WriteLocalFileAtomically(
+      snapshot,
+      Json{{"policy", policy}, {"updated_ms", now}, {"sizes", result.sizes}}.dump() + "\n");
+  std::cerr << "NAIM_LIBRARY_SYNC " << result.sizes.size() << '\n';
+  return result;
+}
+
 struct Model {
   std::string id;
   fs::path path;
   std::string sha256;
   std::uint64_t vram_mib;
+  std::string library_id = {};
 };
 
 struct Catalog {
@@ -132,9 +219,19 @@ struct Catalog {
   std::uint64_t reserve_mib;
   std::uint64_t idle_seconds;
   std::vector<Model> models;
+  std::optional<Library> library = std::nullopt;
 };
 
-Catalog ReadCatalog(const std::string &path, unsigned device) {
+bool CacheModel(const Catalog &catalog, const Model &model) {
+  const auto &lib = catalog.library.value();
+  const bool fetched = client::EnsureModelCached(
+      *lib.client, model.library_id, model.sha256,
+      lib.sizes.at(model.library_id).get<std::uint64_t>(), lib.directory, lib.quota);
+  std::cerr << (fetched ? "NAIM_CACHE_DOWNLOAD " : "NAIM_CACHE_HIT ") << model.id << '\n';
+  return fetched;
+}
+
+Catalog ReadCatalog(const std::string &path, unsigned device, std::string_view action) {
   Require(fs::path(path).is_absolute(), "Use an absolute compute catalog path.");
   const auto data = ReadJson(path);
   const auto &devices = data.at("devices");
@@ -167,14 +264,30 @@ Catalog ReadCatalog(const std::string &path, unsigned device) {
   const auto &entries = data.at("models");
   Require(entries.is_array() && !entries.empty() && entries.size() <= 32,
           "Configure between one and thirty-two compute models.");
+  if (action == "unload") return catalog;
+  if (data.contains("library")) {
+    catalog.library = Synchronize(data, catalog.state, action != "inventory");
+  } else {
+    Require(action != "sync" && action != "fetch", "Configure a model library first.");
+  }
   std::set<std::string> ids;
   for (const auto &entry : entries) {
-    Model model{entry.at("id").get<std::string>(), LocalPath(entry.at("path"), true),
-                entry.at("sha256").get<std::string>(), Unsigned(entry.at("vram_mib"), kMaxVramMib)};
+    Model model{entry.at("id").get<std::string>(),
+                {},
+                entry.at("sha256").get<std::string>(),
+                Unsigned(entry.at("vram_mib"), kMaxVramMib)};
+    if (catalog.library) {
+      Require(!entry.contains("path"), "A library model cannot specify a local path.");
+      model.library_id = entry.at("library_id").get<std::string>();
+      model.path = catalog.library->directory / (model.sha256 + ".gguf");
+    } else {
+      model.path = LocalPath(entry.at("path"), true);
+    }
     Require(ValidModelId(model.id) && ids.insert(model.id).second && IsHex(model.sha256, 64) &&
                 model.path.extension() == ".gguf" && model.vram_mib > 0,
             "The compute catalog contains an invalid or duplicate model.");
-    catalog.models.push_back(std::move(model));
+    if (!catalog.library || catalog.library->sizes.contains(model.library_id))
+      catalog.models.push_back(std::move(model));
   }
   return catalog;
 }
@@ -486,6 +599,10 @@ TempFile ReadPrompt() {
 LocalResult Infer(const Catalog &catalog, const Gpu &gpu, const fs::path &state, const Model &model,
                   std::optional<Residence> resident, std::uint64_t minimum,
                   const std::string &owner, std::FILE *prompt) {
+  if (catalog.library && (!resident || resident->model != model.id)) {
+    Require(gpu.free >= minimum, "Insufficient VRAM for this request.");
+    CacheModel(catalog, model);
+  }
   if (resident && resident->model != model.id) {
     RemoveResidence(state, *resident, gpu, owner, "switch");
     resident.reset();
@@ -529,17 +646,30 @@ LocalResult ComputeCommand::Run(const GlobalOptions &options) const {
   (void)options;
 #ifdef __linux__
   const bool inference = action_ == "infer";
-  if ((inference && !ValidModelId(model_)) || (!inference && (!model_.empty() || minimum_ != 0)) ||
+  const bool needs_model = inference || action_ == "fetch";
+  if ((needs_model ? !ValidModelId(model_) : !model_.empty()) || (!inference && minimum_ != 0) ||
       minimum_ > kMaxVramMib) {
     throw client::ClientRequestError(
         "Use a catalog model ID and a valid VRAM minimum for inference.");
   }
 
-  const auto catalog = ReadCatalog(config_, device_);
+  const auto catalog = ReadCatalog(config_, device_, action_);
+  if (action_ == "sync") {
+    Json ids = Json::array();
+    for (const auto &model : catalog.models) ids.push_back(model.id);
+    Json report{{"catalog", ids}};
+    return {.answer = report, .text = report.dump() + "\n", .failure = {}};
+  }
   const auto selected = std::ranges::find(catalog.models, model_, &Model::id);
-  if (inference && selected == catalog.models.end()) {
+  if (needs_model && selected == catalog.models.end()) {
     throw client::ClientRequestError(
         "The requested model is absent from the local compute catalog.");
+  }
+  if (action_ == "fetch") {
+    Json report{{"model", model_},
+                {"sha256", selected->sha256},
+                {"downloaded", CacheModel(catalog, *selected)}};
+    return {.answer = report, .text = report.dump() + "\n", .failure = {}};
   }
   TempFile prompt;
   if (inference) {
