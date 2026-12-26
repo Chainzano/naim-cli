@@ -116,6 +116,52 @@ or snapshot expiry. Sync, inventory and fetch report `offline: true` when
 they use offline mode. After recovery the next controller check saves a new
 snapshot and restores normal downloads.
 
+## vLLM with a storage library
+
+Run one engine per compute catalog. The default engine `llama` uses GGUF.
+For vLLM, set `engine` to `vllm`, provide a locally available CUDA image
+by its full image ID and set `runtime` to the absolute path of
+[compute-vllm.py](../runtime/compute-vllm.py). The image needs Python 3,
+CUDA-enabled PyTorch and vLLM. Use an image that supports an unprivileged
+UID. Docker runs it with the same UID and GID as the CLI. The container
+has no network, uses one GPU and mounts the approved bundle read-only.
+
+Use the same library settings. Add entries with a `library_id` for an
+exportable `model-directory` and the trusted `bundle_sha256` returned by
+the NAIM model bundle preparation script. Use this field in place of
+`sha256`. All files in the manifest must be available, including the
+configuration, tokenizer and safetensors weights. For sharded models,
+include the weight index. Split different engine and image choices into
+separate pools with dedicated GPUs and state directories.
+
+```json
+{
+  "engine": "vllm",
+  "image": "sha256:<local image ID>",
+  "runtime": "/opt/naim/runtime/compute-vllm.py",
+  "vllm_max_model_len": 512,
+  "models": [
+    {"id":"smollm","library_id":"model-<library ID>",
+     "bundle_sha256":"<64 lowercase hex characters>","vram_mib":9788}
+  ]
+}
+```
+
+Set `vram_mib` to the vLLM memory budget for one device, including
+the weights, runtime and KV cache. The CLI divides this budget by the
+device memory to set vLLM GPU utilization. The fraction cannot exceed
+0.98. Reserve separate space for other activity on the device.
+`vllm_max_model_len` defaults to 512 and accepts 128 through 16384.
+The prompt and up to 32 generated tokens must fit the context.
+Model initialization may take up to 110 seconds. Use `fetch` before
+offering time-limited jobs that use large bundles.
+
+vLLM uses safetensors, eager execution, one active sequence and greedy
+sampling. The driver reports `NAIM_VLLM completion_tokens=N` after a
+successful CUDA readiness check and completion. Online and offline
+admission use the same policy. An offline request cannot restore a
+missing or failed bundle. Normal inference resumes after synchronization.
+
 ## Commands
 
 ```sh

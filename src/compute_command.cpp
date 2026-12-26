@@ -63,6 +63,8 @@ using namespace std::chrono_literals;
 
 constexpr std::uint64_t kMaxVramMib = 1U << 24U;
 constexpr std::string_view kRuntime = "/opt/rc-naim/run.cjs";
+constexpr std::string_view kVllmRuntime = "/opt/naim-run.py";
+constexpr std::string_view kBundleMount = "/opt/naim-model";
 
 void Require(bool condition, std::string_view message) {
   if (!condition) {
@@ -219,8 +221,19 @@ Json ListedModels(const Json &entries, const client::ClientResponse &response,
       Require(!match, "Ambiguous model ID in the NAIM library.");
       match = &item;
     }
-    if (!match || !match->value("compute_export", false) || match->at("format") != "gguf" ||
-        match->at("part_count") != 1 || match->at("size_bytes") > quota)
+    if (!match || !match->value("compute_export", false))
+      continue;
+    if (entry.contains("bundle_sha256")) {
+      if (match->at("format") != "model-directory" ||
+          match->value("bundle_sha256", std::string{}) !=
+              entry.at("bundle_sha256").get<std::string>()) {
+        continue;
+      }
+    } else if (match->at("format") != "gguf" || match->at("part_count") != 1) {
+      continue;
+    }
+    if (!match->at("size_bytes").is_number_unsigned() ||
+        match->at("size_bytes") > quota)
       continue;
     const auto size = Unsigned(match->at("size_bytes"), quota);
     if (size > 0) sizes[id] = size;
@@ -338,7 +351,17 @@ struct Catalog {
   std::uint64_t idle_seconds;
   std::vector<Model> models;
   std::optional<Library> library = std::nullopt;
+  bool vllm = false;
+  std::uint64_t max_model_len = 512;
 };
+
+std::string RuntimePath(const Catalog &catalog) {
+  return std::string(catalog.vllm ? kVllmRuntime : kRuntime);
+}
+
+std::string Interpreter(const Catalog &catalog) {
+  return catalog.vllm ? "python3" : "node";
+}
 
 Catalog ReadCatalog(const std::string &path, unsigned device, std::string_view action) {
   Require(fs::path(path).is_absolute(), "Use an absolute compute catalog path.");
@@ -373,7 +396,19 @@ Catalog ReadCatalog(const std::string &path, unsigned device, std::string_view a
   const auto &entries = data.at("models");
   Require(entries.is_array() && !entries.empty() && entries.size() <= 32,
           "Configure between one and thirty-two compute models.");
+  const auto engine = data.value("engine", std::string("llama"));
+  Require(engine == "llama" || engine == "vllm",
+          "Choose compute engine llama or vllm.");
+  catalog.vllm = engine == "vllm";
+  if (data.contains("vllm_max_model_len")) {
+    Require(catalog.vllm, "The model length limit applies only to vLLM.");
+    catalog.max_model_len = Unsigned(data.at("vllm_max_model_len"), 16384);
+    Require(catalog.max_model_len >= 128,
+            "Use a vLLM model length of at least 128.");
+  }
   if (action == "unload") return catalog;
+  Require(!catalog.vllm || data.contains("library"),
+          "Configure a model library for vLLM.");
   if (data.contains("library")) {
     catalog.library = Synchronize(data, catalog.state, action == "inventory");
   } else {
@@ -381,26 +416,38 @@ Catalog ReadCatalog(const std::string &path, unsigned device, std::string_view a
   }
   std::set<std::string> ids;
   for (const auto &entry : entries) {
-    Model model{entry.at("id").get<std::string>(),
-                {},
-                entry.at("sha256").get<std::string>(),
-                Unsigned(entry.at("vram_mib"), kMaxVramMib)};
+    Require(catalog.vllm == entry.contains("bundle_sha256") &&
+                catalog.vllm != entry.contains("sha256"),
+            "Configure a bundle SHA-256 for vLLM or a file SHA-256 for llama.");
+    Model model{
+        entry.at("id").get<std::string>(),
+        {},
+        entry.at(catalog.vllm ? "bundle_sha256" : "sha256").get<std::string>(),
+        Unsigned(entry.at("vram_mib"), kMaxVramMib)};
     if (catalog.library) {
       Require(!entry.contains("path"), "A library model cannot specify a local path.");
       model.library_id = entry.at("library_id").get<std::string>();
-      model.path = catalog.library->directory / (model.sha256 + ".gguf");
+      model.path =
+          catalog.library->directory /
+          (catalog.vllm ? "bundle-" + model.sha256 : model.sha256 + ".gguf");
     } else {
       model.path = LocalPath(entry.at("path"), true);
     }
-    Require(ValidModelId(model.id) && ids.insert(model.id).second && IsHex(model.sha256, 64) &&
-                model.path.extension() == ".gguf" && model.vram_mib > 0,
+    Require(ValidModelId(model.id) && ids.insert(model.id).second &&
+                IsHex(model.sha256, 64) &&
+                (catalog.vllm || model.path.extension() == ".gguf") &&
+                model.vram_mib > 0,
             "The compute catalog contains an invalid or duplicate model.");
     if (catalog.library) {
       const auto &lib = *catalog.library;
       if (!lib.sizes.contains(model.library_id)) continue;
       const auto size = Unsigned(lib.sizes.at(model.library_id), lib.quota);
-      if (!size || (lib.offline && !client::HasCachedModel(model.sha256, size, lib.directory)))
-        continue;
+      if (lib.offline) {
+        const auto has_file = catalog.vllm ? client::HasCachedModelBundle
+                                           : client::HasCachedModel;
+        if (!has_file(model.sha256, size, lib.directory))
+          continue;
+      }
     }
     catalog.models.push_back(std::move(model));
   }
@@ -531,20 +578,31 @@ std::vector<std::string> MountedModelDigests(const fs::path &directory) {
   std::istringstream sources(mounts.text);
   for (std::string source; std::getline(sources, source);) {
     const fs::path path(source);
-    if (path.parent_path() == directory && path.extension() == ".gguf" &&
-        IsHex(path.stem().string(), 64)) {
-      digests.push_back(path.stem().string());
+    if (path.parent_path() != directory)
+      continue;
+    const auto name = path.filename().string();
+    auto digest = std::string_view(name);
+    if (digest.starts_with("bundle-")) {
+      digest.remove_prefix(7);
+    } else if (digest.ends_with(".gguf")) {
+      digest.remove_suffix(5);
+    } else {
+      continue;
     }
+    if (IsHex(digest, 64))
+      digests.emplace_back(digest);
   }
   return digests;
 }
 
 client::ModelCacheLease CacheModel(const Catalog &catalog, const Model &model) {
   const auto &lib = catalog.library.value();
-  auto lease = client::AcquireCachedModel(
+  const auto acquire = catalog.vllm ? client::AcquireCachedModelBundle
+                                    : client::AcquireCachedModel;
+  auto lease = acquire(
       lib.offline ? nullptr : lib.client.get(), model.library_id, model.sha256,
-      lib.sizes.at(model.library_id).get<std::uint64_t>(), lib.directory, lib.quota,
-      [&] { return MountedModelDigests(lib.directory); });
+      lib.sizes.at(model.library_id).get<std::uint64_t>(), lib.directory,
+      lib.quota, [&] { return MountedModelDigests(lib.directory); });
   Require(static_cast<bool>(lease), "The offline model is absent from the verified cache.");
   if (lib.offline) {
     Require(NowMillis() < lib.offline_until, "The offline model library snapshot expired.");
@@ -582,18 +640,23 @@ void RemoveResidence(const fs::path &state, const Residence &resident, const Gpu
             << ' ' << reason << '\n';
 }
 
-bool Ready(const Residence &resident, const std::string &id) {
+bool Ready(const Catalog &catalog, const Residence &resident,
+           const std::string &id) {
   if (id.empty()) {
     return false;
   }
-  const auto health =
-      RunCommand({"docker", "exec", id, "node", std::string(kRuntime), "--health"}, "2s");
+  const auto health = RunCommand({"docker", "exec", id, Interpreter(catalog),
+                                  RuntimePath(catalog), "--health"},
+                                 "2s");
   return health.code == 0 && Trim(health.text) == resident.model;
 }
 
 std::string Fingerprint(const Catalog &catalog, const Model &model) {
-  return ComputeSha256Hex(catalog.image + "\n" + ComputeFileSha256Hex(catalog.runtime.string()) +
-                          "\n" + model.path.string() + "\n" + model.sha256);
+  return ComputeSha256Hex(
+      catalog.image + "\n" + ComputeFileSha256Hex(catalog.runtime.string()) +
+      "\n" + model.path.string() + "\n" + model.sha256 + "\n" +
+      Interpreter(catalog) + "\n" + std::to_string(catalog.max_model_len) +
+      "\n" + std::to_string(model.vram_mib));
 }
 
 std::string_view EvictionReason(const Catalog &catalog, const Gpu &gpu, const Residence &resident) {
@@ -628,60 +691,88 @@ Residence LoadModel(const Catalog &catalog, const fs::path &state, const Gpu &gp
                      Fingerprint(catalog, model), NowMillis(), true};
   SaveResidence(state, resident);
   try {
-    const auto run = RunCommand({"docker",
-                                 "run",
-                                 "--detach",
-                                 "--rm",
-                                 "--name",
-                                 resident.container,
-                                 "--pull",
-                                 "never",
-                                 "--label",
-                                 std::string(kOwnerLabel) + "=" + owner,
-                                 "--label",
-                                 std::string(kDeviceLabel) + "=" + gpu.uuid,
-                                 "--gpus",
-                                 "device=" + gpu.uuid,
-                                 "--network",
-                                 "none",
-                                 "--read-only",
-                                 "--tmpfs",
-                                 "/tmp:rw,noexec,nosuid,nodev,size=64m",
-                                 "--cap-drop",
-                                 "ALL",
-                                 "--security-opt",
-                                 "no-new-privileges",
-                                 "--pids-limit",
-                                 "128",
-                                 "--memory",
-                                 "4g",
-                                 "--cpus",
-                                 "2",
-                                 "--mount",
-                                 BindMount(catalog.runtime, std::string(kRuntime)),
-                                 "--mount",
-                                 BindMount(model.path, "/opt/rc-naim/" + model.id + ".gguf"),
-                                 "--env",
-                                 "NAIM_MODEL_ID=" + model.id,
-                                 "--entrypoint",
-                                 "node",
-                                 catalog.image,
-                                 std::string(kRuntime),
-                                 "--serve"},
-                                "15s");
+    const auto mounted_runtime = RuntimePath(catalog);
+    const auto weights = catalog.vllm ? std::string(kBundleMount)
+                                      : "/opt/rc-naim/" + model.id + ".gguf";
+    std::vector<std::string> command{
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        resident.container,
+        "--pull",
+        "never",
+        "--label",
+        std::string(kOwnerLabel) + "=" + owner,
+        "--label",
+        std::string(kDeviceLabel) + "=" + gpu.uuid,
+        "--gpus",
+        "device=" + gpu.uuid,
+        "--network",
+        "none",
+        "--read-only",
+        "--tmpfs",
+        catalog.vllm ? "/tmp:rw,nosuid,nodev,size=1g"
+                     : "/tmp:rw,noexec,nosuid,nodev,size=64m",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--pids-limit",
+        catalog.vllm ? "512" : "128",
+        "--memory",
+        catalog.vllm ? "16g" : "4g",
+        "--cpus",
+        "2",
+        "--mount",
+        BindMount(catalog.runtime, mounted_runtime),
+        "--mount",
+        BindMount(model.path, weights),
+        "--env",
+        "NAIM_MODEL_ID=" + model.id};
+    if (!catalog.vllm) {
+      command.push_back("--rm");
+    } else {
+      const auto fraction = std::min(0.98, static_cast<double>(model.vram_mib) /
+                                               static_cast<double>(gpu.total));
+      command.insert(
+          command.end(),
+          {"--user",
+           std::to_string(geteuid()) + ":" + std::to_string(getegid()),
+           "--shm-size", "1g", "--env", "HOME=/tmp", "--env",
+           "OMP_NUM_THREADS=1", "--env", "OPENBLAS_NUM_THREADS=1", "--env",
+           "NAIM_VLLM_MEMORY_UTILIZATION=" + std::to_string(fraction), "--env",
+           "NAIM_VLLM_MAX_MODEL_LEN=" + std::to_string(catalog.max_model_len)});
+    }
+    command.insert(command.end(), {"--entrypoint", Interpreter(catalog),
+                                   catalog.image, mounted_runtime, "--serve"});
+    const auto run = RunCommand(std::move(command), "15s");
     const auto id = Trim(run.text);
     Require(run.code == 0 && IsHex(id, 64), "Cannot start the compute model container.");
-    const auto deadline = Clock::now() + 30s;
+    const auto deadline = Clock::now() + (catalog.vllm ? 110s : 30s);
     while (Clock::now() < deadline) {
-      if (Ready(resident, id)) {
+      if (Ready(catalog, resident, id)) {
         std::cerr << "NAIM_MODEL_LOAD " << model.id << ' ' << gpu.uuid << ' ' << resident.container
                   << '\n';
         return resident;
       }
-      if (ContainerId(resident, owner).empty()) {
+      if (catalog.vllm) {
+        const auto inspect =
+            RunCommand({"docker", "inspect", "--type", "container", "--format",
+                        "{{.State.Running}}", id},
+                       "2s");
+        if (inspect.code != 0 || Trim(inspect.text) != "true")
+          break;
+      } else if (ContainerId(resident, owner).empty()) {
         break;
       }
       std::this_thread::sleep_for(150ms);
+    }
+    if (catalog.vllm) {
+      const auto logs = RunCommand({"docker", "logs", "--tail", "20", id}, "3s",
+                                   nullptr, 8192);
+      if (!logs.text.empty())
+        std::cerr << logs.text;
     }
     throw std::runtime_error("The NAIM model did not become ready.");
   } catch (...) {
@@ -759,9 +850,10 @@ LocalResult Infer(const Catalog &catalog, const Gpu &gpu, const fs::path &state,
             "The loaded model leaves less than the configured VRAM reserve.");
     const auto id = ContainerId(*resident, owner);
     Require(!id.empty(), "The owned compute container disappeared.");
-    const auto result = RunCommand(
-        {"docker", "exec", "--interactive", id, "node", std::string(kRuntime), "--complete"}, "40s",
-        prompt, 24U * 1024U);
+    const auto result =
+        RunCommand({"docker", "exec", "--interactive", id, Interpreter(catalog),
+                    RuntimePath(catalog), "--complete"},
+                   "40s", prompt, 24U * 1024U);
     Require(result.code == 0 && !result.text.empty(), "The NAIM inference request failed.");
     resident->active = false;
     resident->last_used = NowMillis();
@@ -833,7 +925,8 @@ LocalResult ComputeCommand::Run(const GlobalOptions &options) const {
   }
   if (resident) {
     auto reason = EvictionReason(catalog, gpu, *resident);
-    if (reason.empty() && !Ready(*resident, ContainerId(*resident, owner))) {
+    if (reason.empty() &&
+        !Ready(catalog, *resident, ContainerId(*resident, owner))) {
       reason = "unavailable";
     }
     if (!reason.empty()) {

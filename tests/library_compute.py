@@ -120,9 +120,16 @@ elif args[0] == "inspect":
 elif args[0] == "run":
     model = next(arg.removeprefix("NAIM_MODEL_ID=") for arg in args
                  if arg.startswith("NAIM_MODEL_ID="))
-    mount = next(arg for arg in args if f"dst=/opt/rc-naim/{model}.gguf," in arg)
-    source = mount.split("src=", 1)[1].split(",", 1)[0]
-    assert Path(source).is_file()
+    if args[args.index("--entrypoint") + 1] == "python3":
+        mount = next(arg for arg in args if "dst=/opt/naim-model," in arg)
+        source = mount.split("src=", 1)[1].split(",", 1)[0]
+        assert Path(source).is_dir() and len(list(Path(source).glob("*.safetensors"))) == 2
+        assert args[args.index("--network") + 1] == "none"
+        assert "--user" in args
+    else:
+        mount = next(arg for arg in args if f"dst=/opt/rc-naim/{model}.gguf," in arg)
+        source = mount.split("src=", 1)[1].split(",", 1)[0]
+        assert Path(source).is_file()
     state.write_text(json.dumps(dict(model=model, source=source)))
     print("a" * 64)
 elif args[0] == "exec" and args[-1] == "--health":
@@ -265,7 +272,80 @@ def verify_cache(cli, root, controller, key, ids, first, second, condition):
     check(invoke("sync")["catalog"] == ["one"], "removed model remained in the catalog")
 
 
-def verify_retry(cli, root, controller, key, ids, first, second):
+def fixture_bundle(path):
+    path.mkdir(parents=True)
+    data = {"config.json": b'{"model_type":"llama"}',
+            "model-00001-of-00002.safetensors": b"test weights one",
+            "model-00002-of-00002.safetensors": b"test weights two",
+            "tokenizer.json": b'{"added_tokens":[]}'}
+    records = []
+    for name, body in sorted(data.items()):
+        (path / name).write_bytes(body)
+        records.append(dict(name=name, size_bytes=len(body), sha256=hashlib.sha256(body).hexdigest()))
+    manifest = json.dumps(dict(files=records, version=1), separators=(",", ":"), sort_keys=True).encode()
+    (path / ".naim-bundle.json").write_bytes(manifest)
+    return data, hashlib.sha256(manifest).hexdigest()
+
+
+def verify_bundle(cli, root, controller, key, bundle_id, bundle, condition):
+    root.mkdir()
+    data, digest = bundle
+    cache, state = root / "cache", root / "state"
+    cache.mkdir()
+    state.mkdir()
+    driver = root / "driver.py"
+    driver.touch()
+    credential = root / "access.key"
+    credential.write_text(key + "\n")
+    env, container = compute_commands(root)
+    config = root / "compute.json"
+    settings = dict(
+        engine="vllm", image="sha256:" + "1" * 64, runtime=str(driver),
+        devices=[0], state_dir=str(state), reserve_mib=512, idle_seconds=60,
+        library=dict(controller=controller, access_key_file=str(credential), sync_seconds=10,
+                     offline_seconds=120, max_cache_bytes=4 * CHUNK_BYTES, cache_dir=str(cache)),
+        models=[dict(id="bundle", library_id=bundle_id, bundle_sha256=digest, vram_mib=1024)],
+    )
+    command = [cli, "nodes", "compute", "--config", str(config), "--device", "0", "--action"]
+
+    def invoke(action, *args, refuse=False, raw=False):
+        config.write_text(json.dumps(settings))
+        answer = subprocess.run(command + [action, *args], input="test prompt",
+                                env=env, capture_output=True, text=True, timeout=30)
+        if refuse:
+            check(answer.returncode != 0, f"{action} accepted an invalid bundle")
+            return None
+        check(answer.returncode == 0, f"{action} failed for bundle: {answer.stderr}")
+        if action == "unload":
+            return None
+        return answer.stdout if raw else json.loads(answer.stdout)
+
+    check(invoke("sync") == dict(catalog=["bundle"], offline=False), "bundle missing from catalog")
+    settings["models"][0]["bundle_sha256"] = "0" * 64
+    check(invoke("sync")["catalog"] == [], "wrong manifest pin admitted")
+    settings["models"][0]["bundle_sha256"] = digest
+    check(invoke("fetch", "--model", "bundle")["downloaded"], "bundle did not download")
+    path = cache / ("bundle-" + digest)
+    for name, body in data.items():
+        check((path / name).read_bytes() == body, f"cache file differs: {name}")
+    condition[0] = "unavailable"
+    try:
+        check(invoke("sync") == dict(catalog=["bundle"], offline=True), "bundle absent offline")
+        check(invoke("infer", "--model", "bundle", raw=True) == "test result\n",
+              "offline bundle did not reach vLLM launcher")
+        check(container.exists(), "test vLLM container was not retained")
+        invoke("unload")
+        corrupt = path / next(name for name in data if name.endswith(".safetensors"))
+        corrupt.chmod(0o600)
+        original = corrupt.read_bytes()
+        corrupt.write_bytes(b"X" + original[1:])
+        invoke("infer", "--model", "bundle", refuse=True)
+        check(not container.exists(), "corrupt file reached vLLM launcher")
+    finally:
+        condition[0] = "online"
+
+
+def verify_retry(cli, root, controller, key, ids, first, second, bundle):
     # Fail the second chunk once. Only a retry at the same offset can proceed.
     failed = []
     condition = ["online"]
@@ -298,7 +378,7 @@ def verify_retry(cli, root, controller, key, ids, first, second):
             with response:
                 body = response.read()
                 self.send_response(response.status)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", response.headers.get("Content-Type", "application/json"))
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -310,6 +390,7 @@ def verify_retry(cli, root, controller, key, ids, first, second):
             address = f"http://127.0.0.1:{server.server_port}"
             verify_cache(cli, root, address, key, ids, first, second, condition)
             check(len(failed) == 2 and failed[0] == failed[1], "wrong retry offset")
+            verify_bundle(cli, root / "bundle-test", address, key, ids["bundle"], bundle, condition)
         finally:
             server.shutdown()
             thread.join()
@@ -323,6 +404,8 @@ def main():
         models = root / "models"
         models.mkdir()
         first, second = fixture_files(models)
+        bundles = root / "bundles"
+        bundle = fixture_bundle(bundles / "bundle")
         db = str(root / "controller.sqlite")
         subprocess.run([cli, "db", "init", "--db", db], check=True, stdout=subprocess.DEVNULL,
                        timeout=20)
@@ -333,8 +416,8 @@ def main():
         key = json.loads(account)["secret"]
         port = free_port()
         controller = f"http://127.0.0.1:{port}"
-        env = dict(os.environ, NAIM_NODE_MODEL_LIBRARY_ROOTS=str(models),
-                   NAIM_MODEL_EXPORT_ROOT=str(models))
+        env = dict(os.environ, NAIM_NODE_MODEL_LIBRARY_ROOTS=os.pathsep.join(map(str, (models, bundles))),
+                   NAIM_MODEL_EXPORT_ROOT=str(models), NAIM_MODEL_BUNDLE_EXPORT_ROOT=str(bundles))
         log_path = root / "controller.log"
         with log_path.open("wb") as stream:
             proc = subprocess.Popen(
@@ -346,11 +429,11 @@ def main():
                 wait_ready(proc, controller, log_path)
                 entries = request(controller, "/api/v1/model-library", key)["items"]
                 check(all(item.get("compute_export") is True for item in entries),
-                      "library did not mark the two GGUF files exportable")
+                      "library did not mark the allowed GGUF files and bundle exportable")
                 ids = {item["name"]: item["id"] for item in entries}
-                check(ids.keys() == {"one.gguf", "two.gguf"}, "controller fixture must contain two GGUFs")
+                check(ids.keys() == {"one.gguf", "two.gguf", "bundle"}, "unexpected library contents")
                 verify_export(controller, key, ids["one.gguf"], first)
-                verify_retry(cli, root, controller, key, ids, first, second)
+                verify_retry(cli, root, controller, key, ids, first, second, bundle)
             finally:
                 proc.terminate()
                 try:
