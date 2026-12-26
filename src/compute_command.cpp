@@ -22,12 +22,14 @@
 #include <iostream>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "naim/client/client.h"
+#include "naim/client/client_transport_error.h"
 #include "naim/client/controller_address.h"
 #include "naim/client/model_cache.h"
 #include "naim/core/atomic_file.h"
@@ -121,16 +123,114 @@ fs::path LocalPath(const Json &item, bool mount_source = false) {
   return path;
 }
 
+class StateLock {
+ public:
+  explicit StateLock(const fs::path &path, std::chrono::milliseconds wait = 0ms) {
+    // GPU child processes keep their lock if the invoking process stops.
+    const auto flags = O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_RDWR;
+    fd_ = open(path.c_str(), wait == 0ms ? flags : flags | O_CLOEXEC, 0600);
+    if (fd_ == -1) {
+      throw std::runtime_error("Cannot open a compute state lock.");
+    }
+    struct stat status{};
+    if (fstat(fd_, &status) != 0 || !S_ISREG(status.st_mode) || status.st_uid != geteuid()) {
+      close(fd_);
+      throw std::runtime_error("The compute state lock has invalid ownership or type.");
+    }
+    const auto deadline = Clock::now() + wait;
+    while (flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+      if (errno != EWOULDBLOCK && errno != EINTR) {
+        close(fd_);
+        throw std::runtime_error("Cannot lock compute state.");
+      }
+      if (Clock::now() >= deadline) return;
+      std::this_thread::sleep_for(20ms);
+    }
+    acquired_ = true;
+  }
+
+  StateLock(const StateLock &) = delete;
+  StateLock &operator=(const StateLock &) = delete;
+  ~StateLock() { close(fd_); }
+  bool Acquired() const { return acquired_; }
+
+ private:
+  int fd_;
+  bool acquired_ = false;
+};
+
 struct Library {
   std::shared_ptr<client::Client> client;
   fs::path directory;
   std::uint64_t quota = 0;
   Json sizes = Json::object();
+  bool offline = false;
+  std::uint64_t offline_until = 0;
 };
 
-// Use the controller identity and the exact local policy as the snapshot key.
+struct LibrarySnapshot {
+  Json sizes;
+  std::uint64_t updated;
+  std::uint64_t checked;
+  bool offline;
+};
+
+std::optional<LibrarySnapshot> ReadSnapshot(const fs::path &path, const std::string &policy,
+                                            std::uint64_t now) {
+  try {
+    const auto value = ReadJson(path);
+    if (value.at("policy") != policy || !value.at("sizes").is_object()) return std::nullopt;
+    const auto updated = Unsigned(value.at("updated_ms"), now);
+    const auto checked = Unsigned(value.at("checked_ms"), now);
+    if (checked < updated) return std::nullopt;
+    return LibrarySnapshot{value.at("sizes"), updated, checked, value.at("offline").get<bool>()};
+  } catch (const std::exception &) {
+    return std::nullopt;
+  }
+}
+
+void SaveSnapshot(const fs::path &path, const std::string &policy, const LibrarySnapshot &saved) {
+  WriteLocalFileAtomically(path, Json{{"policy", policy},
+                                      {"sizes", saved.sizes},
+                                      {"updated_ms", saved.updated},
+                                      {"checked_ms", saved.checked},
+                                      {"offline", saved.offline}}
+                                         .dump() +
+                                     "\n");
+}
+
+bool RecoverableStatus(int status) {
+  return status == 500 || status == 502 || status == 503 || status == 504;
+}
+
+Json ListedModels(const Json &entries, const client::ClientResponse &response,
+                  std::uint64_t quota) {
+  const auto payload = response.Json();
+  const auto &items = payload.at("items");
+  Require(items.is_array(), "Invalid NAIM library response.");
+  Json sizes = Json::object();
+  for (const auto &entry : entries) {
+    const auto id = entry.at("library_id").get<std::string>();
+    Require(id.starts_with("model-") && IsHex(std::string_view(id).substr(6), 64),
+            "Use the full model ID from models.list.");
+    const Json *match = nullptr;
+    for (const auto &item : items) {
+      if (!item.contains("id") || item.at("id") != id) continue;
+      Require(!match, "Ambiguous model ID in the NAIM library.");
+      match = &item;
+    }
+    if (!match || !match->value("compute_export", false) || match->at("format") != "gguf" ||
+        match->at("part_count") != 1 || match->at("size_bytes") > quota)
+      continue;
+    const auto size = Unsigned(match->at("size_bytes"), quota);
+    if (size > 0) sizes[id] = size;
+  }
+  return sizes;
+}
+
+// Use the controller identity and exact local policy as the snapshot key.
 // Never persist the access key or a controller file path with the snapshot.
-Library Synchronize(const Json &data, const fs::path &state, bool refresh) {
+Library Synchronize(const Json &data, const fs::path &state, bool inventory) {
   const auto &source = data.at("library");
   const auto url = source.at("controller").get<std::string>();
   const client::ControllerAddress address(url);
@@ -147,6 +247,8 @@ Library Synchronize(const Json &data, const fs::path &state, bool refresh) {
               !(st.st_mode & 0077) && st.st_size > 0 && st.st_size <= 4096,
           "Use an owner-only access key file.");
   const auto ttl = Unsigned(source.at("sync_seconds"), 3600);
+  const auto offline_limit =
+      source.contains("offline_seconds") ? Unsigned(source.at("offline_seconds"), 86400) : 0U;
   const auto quota = Unsigned(source.at("max_cache_bytes"), 1ULL << 50);
   Require(ttl && quota, "Use positive synchronization and cache limits.");
   std::ifstream input(key_file);
@@ -162,45 +264,61 @@ Library Synchronize(const Json &data, const fs::path &state, bool refresh) {
       directory, quota};
   const auto snapshot = state / "library-snapshot.json";
   const auto policy = ComputeSha256Hex(data.dump() + "\n" + ComputeSha256Hex(key));
-  const auto now = NowMillis();
-  if (!refresh && fs::is_regular_file(snapshot)) {
-    try {
-      const auto saved = ReadJson(snapshot);
-      const auto sampled = Unsigned(saved.at("updated_ms"), now);
-      if (saved.at("policy") == policy && now - sampled < ttl * 1000 &&
-          saved.at("sizes").is_object()) {
-        result.sizes = saved.at("sizes");
-        return result;
-      }
-    } catch (const std::exception &) {
-      // Ignore a damaged or future snapshot and require a new controller response.
-    }
+  const StateLock lock(state / "library-snapshot.lock", 6s);
+  Require(lock.Acquired(), "The model library is busy.");
+  auto now = NowMillis();
+  auto saved = ReadSnapshot(snapshot, policy, now);
+  const auto fresh_offline = [&] {
+    return saved && offline_limit && now >= saved->updated &&
+           now - saved->updated < offline_limit * 1000U;
+  };
+  if (inventory && saved &&
+      now - saved->checked < (saved->offline ? std::min<std::uint64_t>(ttl, 5U) : ttl) * 1000U &&
+      (!saved->offline || fresh_offline())) {
+    result.sizes = std::move(saved->sizes);
+    result.offline = saved->offline;
+    if (result.offline) result.offline_until = saved->updated + offline_limit * 1000U;
+    return result;
   }
-  const auto response = result.client->Call({.operation = "models.list", .timeout = 5s});
-  Require(response.Succeeded(), "NAIM model library synchronization failed.");
-  const auto payload = response.Json();
-  const auto &items = payload.at("items");
-  Require(items.is_array(), "Invalid NAIM library response.");
-  for (const auto &entry : data.at("models")) {
-    const auto id = entry.at("library_id").get<std::string>();
-    Require(id.starts_with("model-") && IsHex(std::string_view(id).substr(6), 64),
-            "Use the full model ID from models.list.");
-    const Json *match = nullptr;
-    for (const auto &item : items) {
-      if (!item.contains("id") || item.at("id") != id) continue;
-      Require(!match, "Ambiguous model ID in the NAIM library.");
-      match = &item;
+
+  bool unavailable = false;
+  try {
+    const auto response = result.client->Call({.operation = "models.list", .timeout = 5s});
+    unavailable = RecoverableStatus(response.status);
+    if (!unavailable) {
+      Require(response.Succeeded(), "NAIM model library synchronization failed.");
+      result.sizes = ListedModels(data.at("models"), response, quota);
+      now = NowMillis();
+      SaveSnapshot(snapshot, policy, {result.sizes, now, now, false});
+      std::cerr << "NAIM_LIBRARY_SYNC " << result.sizes.size() << '\n';
+      return result;
     }
-    if (!match || !match->value("compute_export", false) || match->at("format") != "gguf" ||
-        match->at("part_count") != 1 || match->at("size_bytes") > quota)
-      continue;
-    const auto size = Unsigned(match->at("size_bytes"), quota);
-    if (size > 0) result.sizes[id] = size;
+  } catch (const client::ClientTransportError &error) {
+    unavailable = error.Unavailable();
+    if (!unavailable) fs::remove(snapshot);
+  } catch (const std::exception &) {
+    fs::remove(snapshot);
   }
-  WriteLocalFileAtomically(
-      snapshot,
-      Json{{"policy", policy}, {"updated_ms", now}, {"sizes", result.sizes}}.dump() + "\n");
-  std::cerr << "NAIM_LIBRARY_SYNC " << result.sizes.size() << '\n';
+  if (!unavailable) {
+    Require(inventory, "NAIM model library synchronization failed.");
+    result.sizes.clear();
+    return result;
+  }
+
+  now = NowMillis();
+  if (fresh_offline()) {
+    saved->checked = now;
+    saved->offline = true;
+    SaveSnapshot(snapshot, policy, *saved);
+    result.sizes = std::move(saved->sizes);
+    result.offline = true;
+    result.offline_until = saved->updated + offline_limit * 1000U;
+    std::cerr << "NAIM_LIBRARY_OFFLINE " << result.sizes.size() << '\n';
+    return result;
+  }
+  Require(inventory, "The NAIM model library is unavailable and has no current offline snapshot.");
+  // An empty offer removes stale capacity from discovery.
+  result.offline = true;
   return result;
 }
 
@@ -221,15 +339,6 @@ struct Catalog {
   std::vector<Model> models;
   std::optional<Library> library = std::nullopt;
 };
-
-bool CacheModel(const Catalog &catalog, const Model &model) {
-  const auto &lib = catalog.library.value();
-  const bool fetched = client::EnsureModelCached(
-      *lib.client, model.library_id, model.sha256,
-      lib.sizes.at(model.library_id).get<std::uint64_t>(), lib.directory, lib.quota);
-  std::cerr << (fetched ? "NAIM_CACHE_DOWNLOAD " : "NAIM_CACHE_HIT ") << model.id << '\n';
-  return fetched;
-}
 
 Catalog ReadCatalog(const std::string &path, unsigned device, std::string_view action) {
   Require(fs::path(path).is_absolute(), "Use an absolute compute catalog path.");
@@ -266,7 +375,7 @@ Catalog ReadCatalog(const std::string &path, unsigned device, std::string_view a
           "Configure between one and thirty-two compute models.");
   if (action == "unload") return catalog;
   if (data.contains("library")) {
-    catalog.library = Synchronize(data, catalog.state, action != "inventory");
+    catalog.library = Synchronize(data, catalog.state, action == "inventory");
   } else {
     Require(action != "sync" && action != "fetch", "Configure a model library first.");
   }
@@ -286,8 +395,14 @@ Catalog ReadCatalog(const std::string &path, unsigned device, std::string_view a
     Require(ValidModelId(model.id) && ids.insert(model.id).second && IsHex(model.sha256, 64) &&
                 model.path.extension() == ".gguf" && model.vram_mib > 0,
             "The compute catalog contains an invalid or duplicate model.");
-    if (!catalog.library || catalog.library->sizes.contains(model.library_id))
-      catalog.models.push_back(std::move(model));
+    if (catalog.library) {
+      const auto &lib = *catalog.library;
+      if (!lib.sizes.contains(model.library_id)) continue;
+      const auto size = Unsigned(lib.sizes.at(model.library_id), lib.quota);
+      if (!size || (lib.offline && !client::HasCachedModel(model.sha256, size, lib.directory)))
+        continue;
+    }
+    catalog.models.push_back(std::move(model));
   }
   return catalog;
 }
@@ -359,36 +474,6 @@ Gpu SampleGpu(const std::string &selector, bool by_uuid = false) {
           static_cast<std::uint64_t>(sample.free_vram_mb), observed};
 }
 
-class DeviceLock {
- public:
-  explicit DeviceLock(const fs::path &path) {
-    // A bounded child keeps the lock if its parent is interrupted.
-    fd_ = open(path.c_str(), O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_RDWR, 0600);
-    if (fd_ == -1) {
-      throw std::runtime_error("Cannot open the compute GPU lock.");
-    }
-    struct stat status{};
-    if (fstat(fd_, &status) != 0 || !S_ISREG(status.st_mode) || status.st_uid != geteuid()) {
-      close(fd_);
-      throw std::runtime_error("The compute GPU lock has invalid ownership or type.");
-    }
-    acquired_ = flock(fd_, LOCK_EX | LOCK_NB) == 0;
-    if (!acquired_ && errno != EWOULDBLOCK) {
-      close(fd_);
-      throw std::runtime_error("Cannot lock the compute GPU.");
-    }
-  }
-
-  DeviceLock(const DeviceLock &) = delete;
-  DeviceLock &operator=(const DeviceLock &) = delete;
-  ~DeviceLock() { close(fd_); }
-  bool Acquired() const { return acquired_; }
-
- private:
-  int fd_;
-  bool acquired_;
-};
-
 struct Residence {
   std::string container;
   std::string model;
@@ -424,6 +509,50 @@ void SaveResidence(const fs::path &path, const Residence &resident) {
 
 constexpr std::string_view kOwnerLabel = "org.naim.compute.owner";
 constexpr std::string_view kDeviceLabel = "org.naim.compute.device";
+
+std::vector<std::string> MountedModelDigests(const fs::path &directory) {
+  const auto listed = RunCommand(
+      {"docker", "ps", "-aq", "--no-trunc", "--filter", "label=" + std::string(kOwnerLabel)}, "5s",
+      nullptr, 64U * 1024U);
+  Require(listed.code == 0, "Cannot list containers before model cache cleanup.");
+  std::vector<std::string> inspect{"docker",   "inspect",
+                                   "--type",   "container",
+                                   "--format", "{{range .Mounts}}{{println .Source}}{{end}}"};
+  const auto argument_count = inspect.size();
+  std::istringstream ids(listed.text);
+  for (std::string id; ids >> id;) {
+    Require(IsHex(id, 64), "Docker returned an invalid compute container ID.");
+    inspect.push_back(std::move(id));
+  }
+  if (inspect.size() == argument_count) return {};
+  const auto mounts = RunCommand(std::move(inspect), "5s", nullptr, 256U * 1024U);
+  Require(mounts.code == 0, "Cannot verify container mounts before model cache cleanup.");
+  std::vector<std::string> digests;
+  std::istringstream sources(mounts.text);
+  for (std::string source; std::getline(sources, source);) {
+    const fs::path path(source);
+    if (path.parent_path() == directory && path.extension() == ".gguf" &&
+        IsHex(path.stem().string(), 64)) {
+      digests.push_back(path.stem().string());
+    }
+  }
+  return digests;
+}
+
+client::ModelCacheLease CacheModel(const Catalog &catalog, const Model &model) {
+  const auto &lib = catalog.library.value();
+  auto lease = client::AcquireCachedModel(
+      lib.offline ? nullptr : lib.client.get(), model.library_id, model.sha256,
+      lib.sizes.at(model.library_id).get<std::uint64_t>(), lib.directory, lib.quota,
+      [&] { return MountedModelDigests(lib.directory); });
+  Require(static_cast<bool>(lease), "The offline model is absent from the verified cache.");
+  if (lib.offline) {
+    Require(NowMillis() < lib.offline_until, "The offline model library snapshot expired.");
+  }
+  if (lease.evicted) std::cerr << "NAIM_CACHE_EVICT " << lease.evicted << '\n';
+  std::cerr << (lease.downloaded ? "NAIM_CACHE_DOWNLOAD " : "NAIM_CACHE_HIT ") << model.id << '\n';
+  return lease;
+}
 
 std::string Owner(const Catalog &catalog, const Gpu &gpu) {
   return ComputeSha256Hex(catalog.state.string() + "\n" + gpu.uuid);
@@ -491,8 +620,10 @@ std::string BindMount(const fs::path &path, const std::string &target) {
 
 Residence LoadModel(const Catalog &catalog, const fs::path &state, const Gpu &gpu,
                     const Model &model, const std::string &owner) {
-  Require(ComputeFileSha256Hex(model.path.string()) == model.sha256,
-          "The GGUF file does not match the SHA-256 in the catalog.");
+  if (!catalog.library) {
+    Require(ComputeFileSha256Hex(model.path.string()) == model.sha256,
+            "The GGUF file does not match the SHA-256 in the catalog.");
+  }
   Residence resident{"naim-warm-" + ComputeSha256Hex(RandomTokenBase64()).substr(0, 32), model.id,
                      Fingerprint(catalog, model), NowMillis(), true};
   SaveResidence(state, resident);
@@ -581,6 +712,7 @@ LocalResult Inventory(const Catalog &catalog, const Gpu &gpu, bool available,
               {"observed_ms", gpu.observed},
               {"catalog", std::move(cold)},
               {"models", std::move(warm)}};
+  if (catalog.library) report["offline"] = catalog.library->offline;
   return {.answer = report, .text = report.dump() + "\n", .failure = {}};
 }
 
@@ -599,11 +731,8 @@ TempFile ReadPrompt() {
 LocalResult Infer(const Catalog &catalog, const Gpu &gpu, const fs::path &state, const Model &model,
                   std::optional<Residence> resident, std::uint64_t minimum,
                   const std::string &owner, std::FILE *prompt) {
-  if (catalog.library && (!resident || resident->model != model.id)) {
-    Require(gpu.free >= minimum, "Insufficient VRAM for this request.");
-    CacheModel(catalog, model);
-  }
   if (resident && resident->model != model.id) {
+    Require(gpu.free >= minimum, "Insufficient VRAM for this request.");
     RemoveResidence(state, *resident, gpu, owner, "switch");
     resident.reset();
   }
@@ -611,6 +740,11 @@ LocalResult Infer(const Catalog &catalog, const Gpu &gpu, const fs::path &state,
   const auto memory = SampleGpu(gpu.uuid, true);
   const auto required = std::max(minimum, catalog.reserve_mib + (resident ? 0U : model.vram_mib));
   Require(memory.free >= required, "The selected NVIDIA device has insufficient free VRAM.");
+  // Keep the cache file pinned until Docker finishes the request.
+  client::ModelCacheLease lease;
+  if (catalog.library && (!resident || catalog.library->offline)) {
+    lease = CacheModel(catalog, model);
+  }
   if (!resident) {
     resident = LoadModel(catalog, state, gpu, model, owner);
   } else {
@@ -657,7 +791,7 @@ LocalResult ComputeCommand::Run(const GlobalOptions &options) const {
   if (action_ == "sync") {
     Json ids = Json::array();
     for (const auto &model : catalog.models) ids.push_back(model.id);
-    Json report{{"catalog", ids}};
+    Json report{{"catalog", ids}, {"offline", catalog.library->offline}};
     return {.answer = report, .text = report.dump() + "\n", .failure = {}};
   }
   const auto selected = std::ranges::find(catalog.models, model_, &Model::id);
@@ -666,9 +800,12 @@ LocalResult ComputeCommand::Run(const GlobalOptions &options) const {
         "The requested model is absent from the local compute catalog.");
   }
   if (action_ == "fetch") {
+    const auto lease = CacheModel(catalog, *selected);
     Json report{{"model", model_},
                 {"sha256", selected->sha256},
-                {"downloaded", CacheModel(catalog, *selected)}};
+                {"downloaded", lease.downloaded},
+                {"evicted", lease.evicted},
+                {"offline", catalog.library->offline}};
     return {.answer = report, .text = report.dump() + "\n", .failure = {}};
   }
   TempFile prompt;
@@ -679,7 +816,7 @@ LocalResult ComputeCommand::Run(const GlobalOptions &options) const {
   auto gpu = SampleGpu(std::to_string(device_));
   const auto state = catalog.state / (gpu.uuid + ".json");
   const auto owner = Owner(catalog, gpu);
-  const DeviceLock lock(catalog.state / (gpu.uuid + ".lock"));
+  const StateLock lock(catalog.state / (gpu.uuid + ".lock"));
   if (!lock.Acquired()) {
     if (action_ == "inventory") {
       return Inventory(catalog, gpu, false, std::nullopt);

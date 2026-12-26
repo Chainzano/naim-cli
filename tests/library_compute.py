@@ -92,7 +92,60 @@ def verify_export(controller, key, model_id, data):
     check(output == data, "exported model does not match the library file")
 
 
-def verify_cache(cli, root, controller, key, ids, first, second):
+def compute_commands(root):
+    scripts = root / "commands"
+    scripts.mkdir()
+    state = root / "container.json"
+    commands = {
+        "nvidia-smi": """#!/bin/sh
+case "$2" in
+  --query-gpu=index,*) echo '0, 8192, 4096, 4096, 0, 40' ;;
+  --query-gpu=uuid,name) echo 'GPU-12345678-0000-0000-0000-123456789abc, Test GPU' ;;
+  *) exit 2 ;;
+esac
+""",
+        "docker": """#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+
+state = Path(os.environ["NAIM_TEST_CONTAINER"])
+args = sys.argv[1:]
+if args[0] == "ps":
+    if state.exists():
+        print("a" * 64)
+elif args[0] == "inspect":
+    print(json.loads(state.read_text())["source"])
+elif args[0] == "run":
+    model = next(arg.removeprefix("NAIM_MODEL_ID=") for arg in args
+                 if arg.startswith("NAIM_MODEL_ID="))
+    mount = next(arg for arg in args if f"dst=/opt/rc-naim/{model}.gguf," in arg)
+    source = mount.split("src=", 1)[1].split(",", 1)[0]
+    assert Path(source).is_file()
+    state.write_text(json.dumps(dict(model=model, source=source)))
+    print("a" * 64)
+elif args[0] == "exec" and args[-1] == "--health":
+    print(json.loads(state.read_text())["model"])
+elif args[0] == "exec" and args[-1] == "--complete":
+    assert sys.stdin.read() == "test prompt"
+    print("test result")
+elif args[0] == "rm":
+    state.unlink()
+else:
+    raise RuntimeError("Unexpected compute command")
+""",
+    }
+    for name, script in commands.items():
+        path = scripts / name
+        path.write_text(script)
+        path.chmod(0o700)
+    env = dict(os.environ, PATH=str(scripts) + ":" + os.environ["PATH"],
+               NAIM_TEST_CONTAINER=str(state))
+    return env, state
+
+
+def verify_cache(cli, root, controller, key, ids, first, second, condition):
     cache = root / "cache"
     cache.mkdir(mode=0o700)
     state = root / "state"
@@ -103,10 +156,11 @@ def verify_cache(cli, root, controller, key, ids, first, second):
     key_path.write_text(key + "\n")
     first_hash = hashlib.sha256(first).hexdigest()
     second_hash = hashlib.sha256(second).hexdigest()
+    env, container = compute_commands(root)
     settings = dict(
         image="sha256:" + "1" * 64, runtime=str(driver), devices=[0], state_dir=str(state),
         reserve_mib=512, idle_seconds=60,
-        library=dict(controller=controller, access_key_file=str(key_path), sync_seconds=60,
+        library=dict(controller=controller, access_key_file=str(key_path), sync_seconds=60, offline_seconds=120,
                      max_cache_bytes=4 * CHUNK_BYTES, cache_dir=str(cache)),
         models=[dict(id="one", library_id=ids["one.gguf"], sha256=first_hash, vram_mib=1024),
                 dict(id="two", library_id=ids["two.gguf"], sha256=second_hash, vram_mib=1024)],
@@ -115,14 +169,15 @@ def verify_cache(cli, root, controller, key, ids, first, second):
     config.write_text(json.dumps(settings))
     command = [cli, "nodes", "compute", "--config", str(config), "--device", "0", "--action"]
 
-    def invoke(action, *args, fail=False):
+    def invoke(action, *args, fail=False, raw=False):
         result = subprocess.run(command + [action, *args], stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, timeout=30)
+                                stderr=subprocess.PIPE, text=True, timeout=30, env=env,
+                                input="test prompt")
         if fail:
             check(result.returncode != 0, f"{action} accepted an invalid request")
             return None
         check(result.returncode == 0, f"{action} failed: {result.stderr}")
-        return json.loads(result.stdout)
+        return result.stdout if raw else json.loads(result.stdout)
 
     check(set(invoke("sync")["catalog"]) == {"one", "two"}, "wrong synchronized catalog")
     invoke("fetch", "--model", "absent", fail=True)
@@ -149,13 +204,63 @@ def verify_cache(cli, root, controller, key, ids, first, second):
 
     settings["library"]["max_cache_bytes"] = len(first)
     config.write_text(json.dumps(settings))
+    second_path = cache / (second_hash + ".gguf")
+    container.write_text(json.dumps(dict(source=str(model_path))))
     invoke("fetch", "--model", "two", fail=True)
-    check(model_path.read_bytes() == first, "quota refusal changed an existing cache entry")
-    check(not (cache / (second_hash + ".gguf")).exists(), "quota refusal published a model")
+    check(model_path.read_bytes() == first, "cache cleanup removed a mounted model")
+    check(not second_path.exists(), "quota refusal published a model")
+    container.unlink()
+    check(invoke("fetch", "--model", "two")["evicted"] == 1, "cache did not evict unused model")
+    check(not model_path.exists() and second_path.read_bytes() == second, "incorrect eviction")
     settings["library"]["max_cache_bytes"] = 4 * CHUNK_BYTES
     config.write_text(json.dumps(settings))
-    check(invoke("fetch", "--model", "two")["downloaded"], "second model was not downloaded")
-    check((cache / (second_hash + ".gguf")).read_bytes() == second, "second cached model is incorrect")
+    check(invoke("fetch", "--model", "one")["downloaded"], "evicted model did not download")
+
+    # Unreachable and explicitly unavailable controllers allow cached work only.
+    condition[0] = "unavailable"
+    check(invoke("sync") == dict(catalog=["one", "two"], offline=True), "offline snapshot lost")
+    condition[0] = "disconnect"
+    check(invoke("inventory")["offline"], "inventory did not report outage")
+    second_path.unlink()
+    check(invoke("sync") == dict(catalog=["one"], offline=True), "offline cache miss offered")
+    invoke("fetch", "--model", "two", fail=True)
+    check(not invoke("fetch", "--model", "one")["downloaded"], "offline fetch downloaded")
+    check(invoke("infer", "--model", "one", raw=True) == "test result\n", "cold offline inference failed")
+    check(invoke("infer", "--model", "one", raw=True) == "test result\n", "warm offline inference failed")
+    model_path.chmod(0o600)
+    model_path.write_bytes(b"X" + first[1:])
+    invoke("infer", "--model", "one", fail=True)
+    model_path.write_bytes(first)
+    invoke("unload", raw=True)
+
+    # A config or key change cannot reuse the previous authorization snapshot.
+    settings["library"]["max_cache_bytes"] -= 1
+    config.write_text(json.dumps(settings))
+    invoke("fetch", "--model", "one", fail=True)
+    settings["library"]["max_cache_bytes"] += 1
+    config.write_text(json.dumps(settings))
+    key_path.write_text(key + "changed\n")
+    invoke("fetch", "--model", "one", fail=True)
+    key_path.write_text(key + "\n")
+
+    # A known denial invalidates the snapshot, including for a subsequent outage.
+    condition[0] = "denied"
+    invoke("fetch", "--model", "one", fail=True)
+    condition[0] = "disconnect"
+    invoke("fetch", "--model", "one", fail=True)
+    check(invoke("inventory")["catalog"] == [], "invalidated snapshot offered a model")
+
+    condition[0] = "online"
+    check(not invoke("sync")["offline"], "library did not recover")
+    snapshot = state / "library-snapshot.json"
+    value = json.loads(snapshot.read_text())
+    value["updated_ms"] -= 121_000
+    value["checked_ms"] -= 121_000
+    snapshot.write_text(json.dumps(value))
+    condition[0] = "disconnect"
+    invoke("fetch", "--model", "one", fail=True)
+    condition[0] = "online"
+
     (root / "models" / "two.gguf").unlink()
     check(invoke("sync")["catalog"] == ["one"], "removed model remained in the catalog")
 
@@ -163,12 +268,22 @@ def verify_cache(cli, root, controller, key, ids, first, second):
 def verify_retry(cli, root, controller, key, ids, first, second):
     # Fail the second chunk once. Only a retry at the same offset can proceed.
     failed = []
+    condition = ["online"]
 
     class Proxy(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
+            if condition[0] == "disconnect":
+                self.close_connection = True
+                return
+            if condition[0] == "unavailable":
+                self.send_error(503)
+                return
+            if condition[0] == "denied":
+                self.send_error(403)
+                return
             if not failed and f"offset={CHUNK_BYTES}" in self.path:
                 failed.append(self.path)
                 self.send_error(500)
@@ -193,7 +308,7 @@ def verify_retry(cli, root, controller, key, ids, first, second):
         thread.start()
         try:
             address = f"http://127.0.0.1:{server.server_port}"
-            verify_cache(cli, root, address, key, ids, first, second)
+            verify_cache(cli, root, address, key, ids, first, second, condition)
             check(len(failed) == 2 and failed[0] == failed[1], "wrong retry offset")
         finally:
             server.shutdown()

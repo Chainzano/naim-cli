@@ -40,7 +40,7 @@ estimate of the cold start cost, including runtime overhead.
 
 ## Synchronize the controller library
 
-Use a controller with [model export](https://github.com/Chainzano/naim-core/blob/19f26e549c9037df7f5211451fd9991bbf1e87e1/docs/model-library-export.md) enabled on a dedicated local directory.
+Use a controller with [model export](https://github.com/Chainzano/naim-core/blob/b10a46cd9fe459250940ebdc610842a448148adf/docs/model-library-export.md) enabled on a dedicated local directory.
 Use a read key for that controller. Save only its value in a private file
 (mode 0600). Keep the key outside the container and outside the model cache.
 Use HTTPS for network access. Plain HTTP is restricted to loopback.
@@ -58,6 +58,7 @@ verify the file contents. The local ID is the name offered for inference.
     "access_key_file": "/etc/naim/pool.key",
     "cache_dir": "/var/lib/naim/gguf",
     "sync_seconds": 60,
+    "offline_seconds": 900,
     "max_cache_bytes": 10737418240
   },
   "models": [
@@ -83,14 +84,37 @@ a metadata snapshot. `fetch` verifies or downloads the selected file. The
 result field `downloaded` is false for a verified cache hit.
 
 Inventory refreshes metadata on demand after 1 to 3600 seconds. A new
-inference request always rechecks library membership. A controller outage
-blocks new requests. A cold load checks the shared disk cache and fetches
-missing or corrupt files automatically. A resident model can serve another
-request without a disk read of the weights. Unload keeps the cache.
-Withdrawal stops new admissions after synchronization. It does not erase
-files or interrupt an active request. No automatic eviction frees disk
-space. Keep sufficient quota or remove unused files during maintenance.
-For a large model run `fetch` before accepting a time-limited job.
+inference request checks library membership. A cold load verifies the
+shared disk file and fetches missing or corrupt files automatically.
+An online request can use the resident model without reading the weights
+again. Unload keeps the disk file.
+
+When a download needs space, NAIM Core removes the least recently used
+cache files eligible for cleanup. A file in use by an inference request or
+mounted by a NAIM Docker container stays in the cache. A download fails
+if the remaining files leave insufficient space. For a large model run
+`fetch` before accepting a time-limited job. The `fetch` result includes
+the count of evicted files in `evicted`.
+
+### Controller outage
+
+Set `offline_seconds` to the permitted age of the last successful library
+snapshot in seconds. Use a value from 1 to 86400. Omit the field or set it
+to 0 to disable offline admission. The snapshot is specific to the
+configuration and access key. An outage never extends its lifetime.
+
+During a connection failure or HTTP 500, 502, 503 or 504, inventory offers
+approved models whose cache files have the recorded size. An offline
+inference or fetch verifies the SHA-256 before use. A cache miss or
+corrupt file is refused until the controller returns. Warm inference also
+verifies the file during an outage.
+
+An access denial, redirect, TLS verification failure or invalid library
+response invalidates the snapshot. Withdrawal takes effect at the next
+successful library check. It cannot reach an offline device until recovery
+or snapshot expiry. Sync, inventory and fetch report `offline: true` when
+they use offline mode. After recovery the next controller check saves a new
+snapshot and restores normal downloads.
 
 ## Commands
 
