@@ -12,6 +12,8 @@ naim-cli op list --module planes
 naim-cli op describe planes.list --output json
 ```
 
+See [local GPU inference](docs/local-compute.md) for standalone CUDA model management.
+
 ## Build
 
 Use the core revision in [library.lock.json](library.lock.json). Build and pack the [Linux SDK](https://github.com/Chainzano/naim-core/wiki/Build-the-Linux-SDK) with the same compiler and architecture as the CLI.
