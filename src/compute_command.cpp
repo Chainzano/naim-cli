@@ -712,7 +712,7 @@ Residence LoadModel(const Catalog &catalog, const fs::path &state, const Gpu &gp
         "none",
         "--read-only",
         "--tmpfs",
-        catalog.vllm ? "/tmp:rw,nosuid,nodev,size=1g"
+        catalog.vllm ? "/tmp:rw,exec,nosuid,nodev,size=1g"
                      : "/tmp:rw,noexec,nosuid,nodev,size=64m",
         "--cap-drop",
         "ALL",

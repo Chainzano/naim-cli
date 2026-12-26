@@ -125,6 +125,7 @@ by its full image ID and set `runtime` to the absolute path of
 CUDA-enabled PyTorch and vLLM. Use an image that supports an unprivileged
 UID. Docker runs it with the same UID and GID as the CLI. The container
 has no network, uses one GPU and mounts the approved bundle read-only.
+Its private executable tmpfs lets Triton load the native code it builds.
 
 Use the same library settings. Add entries with a `library_id` for an
 exportable `model-directory` and the trusted `bundle_sha256` returned by
