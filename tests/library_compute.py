@@ -277,6 +277,9 @@ def fixture_bundle(path):
     data = {"config.json": b'{"model_type":"llama"}',
             "model-00001-of-00002.safetensors": b"test weights one",
             "model-00002-of-00002.safetensors": b"test weights two",
+            "model.safetensors.index.json": json.dumps({"weight_map": {
+                "layer.one": "model-00001-of-00002.safetensors",
+                "layer.two": "model-00002-of-00002.safetensors"}}).encode(),
             "tokenizer.json": b'{"added_tokens":[]}'}
     records = []
     for name, body in sorted(data.items()):
