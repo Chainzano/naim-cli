@@ -9,6 +9,7 @@
 #include "naim/cli/access_grant_command.h"
 #include "naim/cli/access_key_command.h"
 #include "naim/cli/answer_writer.h"
+#include "naim/cli/compute_command.h"
 #include "naim/cli/db_init_command.h"
 #include "naim/cli/node_connect_command.h"
 #include "naim/cli/node_disks_trim_command.h"
@@ -46,6 +47,7 @@ LocalCommands::LocalCommands(CLI::App& app) {
   commands_.push_back(std::make_unique<NodeDoctorCommand>(nodes));
   commands_.push_back(std::make_unique<NodeRestoreCommand>(nodes));
   commands_.push_back(std::make_unique<NodeDisksTrimCommand>(nodes));
+  commands_.push_back(std::make_unique<ComputeCommand>(nodes));
   commands_.push_back(std::make_unique<NodeStateCommand>(nodes));
   commands_.push_back(
       std::make_unique<NodeReleaseQueueCommand>(*nodes.get_subcommand("release")));
